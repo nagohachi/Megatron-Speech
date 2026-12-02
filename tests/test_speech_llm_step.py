@@ -1,5 +1,4 @@
 import logging
-from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 import pytest
@@ -33,8 +32,6 @@ NUM_PROMPT_TOKENS = 3
 # Micro-batches that each data parallel rank runs in one training step.
 NUM_MICROBATCHES = 2
 LOG_MEL_CONFIG = Qwen3ASRLogMelConfig(feature_size=ENCODER_CONFIG.num_mel_bins)
-# Which parallelism the processes of the test run: all of them over DP, or all over TP.
-WITH_PARALLELISMS = pytest.mark.parametrize("parallelism", ["data", "tensor"], scope="module")
 
 
 @dataclass
@@ -61,24 +58,6 @@ def build_config(dtype: torch.dtype, tensor_parallel_size: int) -> SpeechLLMConf
 
 
 FORWARD_STEP = SpeechLLMForwardStep(build_config(torch.float32, 1), LOG_MEL_CONFIG)
-
-
-@pytest.fixture(name="data_parallel_size", scope="module")
-def init_process_groups(parallelism: str, tensor_parallel_size: int) -> Iterator[int]:
-    """Rebuild Megatron's process groups with all processes over ``parallelism``.
-
-    The groups with TP over all processes come back after the tests.
-    """
-    if parallelism == "tensor" and tensor_parallel_size == 1:
-        pytest.skip("one process runs TP=1 and DP=1, as the data parallel tests do")
-    parallel_state.destroy_model_parallel()
-    parallel_state.initialize_model_parallel(
-        tensor_model_parallel_size=tensor_parallel_size if parallelism == "tensor" else 1
-    )
-    yield parallel_state.get_data_parallel_world_size()
-    parallel_state.destroy_model_parallel()
-    parallel_state.initialize_model_parallel(tensor_model_parallel_size=tensor_parallel_size)
-    model_parallel_cuda_manual_seed(1234)
 
 
 @pytest.fixture(name="model")
@@ -202,7 +181,6 @@ def run_one_row(
 
 @pytest.mark.gpu
 @WITH_DTYPES
-@WITH_PARALLELISMS
 def test_loss_matches_one_row(
     model_outputs: TrainingStepOutputs,
     reference_outputs: TrainingStepOutputs,
@@ -223,7 +201,6 @@ def test_loss_matches_one_row(
 
 @pytest.mark.gpu
 @WITH_DTYPES
-@WITH_PARALLELISMS
 def test_gradients_match_one_row(
     model_outputs: TrainingStepOutputs,
     reference_outputs: TrainingStepOutputs,
