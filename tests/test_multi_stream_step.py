@@ -206,32 +206,6 @@ def backpropagate_microbatches(
     )
 
 
-def calc_losses(model: MultiStreamMimoModel, batch: PackedMultiStreamBatch) -> MultiStreamLosses:
-    """Calculate the losses of ``batch``, passing each stream to its projector's hidden_states."""
-    return model(
-        input_ids=batch.input_ids.cuda(),
-        position_ids=batch.position_ids.cuda(),
-        labels=batch.labels.cuda(),
-        loss_mask=batch.loss_mask.cuda(),
-        modality_inputs={
-            name: {ENCODER_NAME: {"hidden_states": values.cuda()}}
-            for name, values in batch.stream_inputs.items()
-        },
-        modality_token_indices={
-            name: positions.cuda() for name, positions in batch.modality_token_indices.items()
-        },
-        audio_decoder_token_indices=batch.audio_decoder_token_indices.cuda(),
-        audio_decoder_inputs={
-            "audio_targets": {name: values.cuda() for name, values in batch.audio_targets.items()},
-            "audio_target_masks": {
-                name: masks.cuda() for name, masks in batch.audio_target_masks.items()
-            },
-        },
-        cu_seqlens=batch.cu_seqlens.cuda(),
-        max_seqlen=batch.max_seqlen,
-    )
-
-
 @pytest.fixture(name="reference_outputs")
 def run_microbatches_on_one_rank(
     model: DistributedDataParallel, microbatch_examples: list[list[MultiStreamExample]]
@@ -242,6 +216,34 @@ def run_microbatches_on_one_rank(
     losses of the micro-batches, and the gradients are those of the mean total loss on this rank,
     without the gradients of the other DP ranks.
     """
+
+    def run_reference_model(batch: PackedMultiStreamBatch) -> MultiStreamLosses:
+        """Run ``batch`` through ``reference_model``, each stream as its projector's input."""
+        return reference_model(
+            input_ids=batch.input_ids.cuda(),
+            position_ids=batch.position_ids.cuda(),
+            labels=batch.labels.cuda(),
+            loss_mask=batch.loss_mask.cuda(),
+            modality_inputs={
+                name: {ENCODER_NAME: {"hidden_states": values.cuda()}}
+                for name, values in batch.stream_inputs.items()
+            },
+            modality_token_indices={
+                name: positions.cuda() for name, positions in batch.modality_token_indices.items()
+            },
+            audio_decoder_token_indices=batch.audio_decoder_token_indices.cuda(),
+            audio_decoder_inputs={
+                "audio_targets": {
+                    name: values.cuda() for name, values in batch.audio_targets.items()
+                },
+                "audio_target_masks": {
+                    name: masks.cuda() for name, masks in batch.audio_target_masks.items()
+                },
+            },
+            cu_seqlens=batch.cu_seqlens.cuda(),
+            max_seqlen=batch.max_seqlen,
+        )
+
     reference_model = build_multi_stream_model(
         build_llm_config(torch.float32, parallel_state.get_tensor_model_parallel_world_size())
     )
@@ -250,7 +252,7 @@ def run_microbatches_on_one_rank(
         for name, param in reference_model.named_parameters():
             param.copy_(model_parameters[name])
     microbatch_losses = [
-        calc_losses(reference_model, PackedMultiStreamBatch.build(examples, pad_to_multiple=1))
+        run_reference_model(PackedMultiStreamBatch.build(examples, pad_to_multiple=1))
         for examples in microbatch_examples
     ]
     mean_losses = {
