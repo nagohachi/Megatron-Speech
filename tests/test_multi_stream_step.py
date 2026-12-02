@@ -256,10 +256,9 @@ def run_microbatches_on_one_rank(
         for examples in microbatch_examples
     ]
     mean_losses = {
-        f"{name} loss": torch.stack(
-            [getattr(losses, f"{name}_loss") for losses in microbatch_losses]
-        ).mean()
-        for name in ["total", "text", "audio"]
+        "total loss": torch.stack([losses.total_loss for losses in microbatch_losses]).mean(),
+        "text loss": torch.stack([losses.text_loss for losses in microbatch_losses]).mean(),
+        "audio loss": torch.stack([losses.audio_loss for losses in microbatch_losses]).mean(),
     }
     mean_losses["total loss"].backward()
     return TrainingStepOutputs(
