@@ -213,8 +213,8 @@ def run_microbatches_on_one_rank(
     """Run the micro-batches of all DP ranks one by one on this rank alone, in fp32.
 
     The micro-batches run through an fp32 copy of ``model``. The losses are the means of the
-    losses of the micro-batches, and the gradients are those of the mean total loss on this rank,
-    without the gradients of the other DP ranks.
+    losses of the micro-batches of all DP ranks, and the gradients are those of their mean total
+    loss, which the tests compare with the gradients that DDP averages over the ranks.
     """
 
     def run_reference_model(batch: PackedMultiStreamBatch) -> MultiStreamLosses:
