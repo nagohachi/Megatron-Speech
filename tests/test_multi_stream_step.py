@@ -1,4 +1,5 @@
 import logging
+import re
 from dataclasses import dataclass, replace
 
 import pytest
@@ -17,6 +18,7 @@ from megatron.core.transformer.spec_utils import ModuleSpec
 
 from megatron_speech.data.aligned_streams import AlignedStreams, FrameStream
 from megatron_speech.data.multi_stream import (
+    TEXT_STREAM_NAME,
     MultiStreamExample,
     MultiStreamExampleBuilder,
     PackedMultiStreamBatch,
@@ -42,7 +44,8 @@ logger = logging.getLogger(__name__)
 # The audio of the model's speaker, which the audio decoder predicts, and the audio of the
 # user, which the model only reads.
 AUDIO_DECODER_STREAM_NAME = "model_audio"
-STREAM_NAMES = [AUDIO_DECODER_STREAM_NAME, "user_audio"]
+INPUT_STREAM_NAME = "user_audio"
+STREAM_NAMES = [AUDIO_DECODER_STREAM_NAME, INPUT_STREAM_NAME]
 STREAM_ENCODER_ARGUMENTS = dict.fromkeys(
     STREAM_NAMES, StreamEncoderArgument(encoder_name=ENCODER_NAME, argument_name="hidden_states")
 )
@@ -145,7 +148,7 @@ def build_microbatch_examples(data_parallel_size: int) -> list[list[MultiStreamE
         words = torch.randint(PAD_TOKEN_ID + 1, VOCAB_SIZE, (num_frames,), generator=generator)
         text = torch.where(torch.rand(num_frames, generator=generator) < 1 / 3, PAD_TOKEN_ID, words)
         streams = {
-            "text": FrameStream(
+            TEXT_STREAM_NAME: FrameStream(
                 text, torch.ones(num_frames, dtype=torch.bool), build_frame_mask(num_frames)
             )
         }
@@ -322,20 +325,21 @@ def test_rejects_encoder_of_text() -> None:
     """Check that an encoder argument for the text stream raises ValueError."""
     stream_encoder_arguments = {
         **STREAM_ENCODER_ARGUMENTS,
-        "text": STREAM_ENCODER_ARGUMENTS["user_audio"],
+        TEXT_STREAM_NAME: STREAM_ENCODER_ARGUMENTS[INPUT_STREAM_NAME],
     }
-    with pytest.raises(ValueError, match="has the text stream text"):
+    with pytest.raises(ValueError, match=f"has the text stream {TEXT_STREAM_NAME}"):
         MultiStreamForwardStep(build_llm_config(torch.float32, 1), stream_encoder_arguments)
 
 
 def test_rejects_micro_batch_of_other_streams() -> None:
     """Check that a micro-batch whose streams have no encoder arguments raises ValueError."""
     forward_step = MultiStreamForwardStep(
-        build_llm_config(torch.float32, 1), {"model_audio": STREAM_ENCODER_ARGUMENTS["model_audio"]}
+        build_llm_config(torch.float32, 1),
+        {AUDIO_DECODER_STREAM_NAME: STREAM_ENCODER_ARGUMENTS[AUDIO_DECODER_STREAM_NAME]},
     )
     num_frames = 4
     all_frames = torch.ones(num_frames, dtype=torch.bool)
-    stream_values = {"text": torch.arange(num_frames)} | {
+    stream_values = {TEXT_STREAM_NAME: torch.arange(num_frames)} | {
         name: torch.zeros(num_frames, STREAM_INPUT_SIZE) for name in STREAM_NAMES
     }
     window = AlignedStreams(
@@ -345,5 +349,5 @@ def test_rejects_micro_batch_of_other_streams() -> None:
         }
     )
     batch = PackedMultiStreamBatch.build([BUILDER.build(window)], pad_to_multiple=1)
-    with pytest.raises(ValueError, match=r"\['model_audio', 'user_audio'\] besides the text"):
+    with pytest.raises(ValueError, match=re.escape(f"{sorted(STREAM_NAMES)} besides the text")):
         forward_step(iter([batch]), torch.nn.Identity())
