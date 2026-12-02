@@ -22,11 +22,9 @@ class StreamEncoderArgument:
 class MultiStreamForwardStep:
     """Forward step that Megatron's training loop runs on each micro-batch of the multi-stream LLM.
 
-    The loss of a micro-batch is the total loss of ``MultiStreamMimoModel``, whose text and audio
-    losses are weighted means over the positions of the micro-batch. Megatron divides the loss
-    by the number of micro-batches, and the data parallel ranks average the gradients, so the
-    loss of a training step is the mean of the losses of its micro-batches, as in Kyutai's
-    moshi-finetune and J-Moshi's training code.
+    The loss of a training step is the mean of the total losses of its micro-batches, as in
+    Kyutai's moshi-finetune and J-Moshi's training code, which needs
+    ``calculate_per_token_loss=False``.
 
     The audio decoder of the model takes ``audio_targets`` and ``audio_target_masks`` of
     ``PackedMultiStreamBatch`` as keyword arguments, dicts from the stream names to the tensors.
@@ -82,11 +80,10 @@ class MultiStreamForwardStep:
             Returns
             -------
             loss
-                ``loss`` as it is; Megatron divides it by the number of micro-batches.
+                ``loss`` as it is.
             report
-                ``[loss, 1]`` of the total, text and audio losses. Megatron's log sums each over
-                the micro-batches and the data parallel ranks and divides the first by the
-                second, which sums to the number of micro-batches of the training step.
+                ``[loss, 1]`` of the total, text and audio losses, so that the log shows their
+                means over the micro-batches.
             """
             micro_batch_losses = {
                 "total loss": loss,
