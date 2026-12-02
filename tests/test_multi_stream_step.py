@@ -175,8 +175,8 @@ def backpropagate_microbatches(
     """Run the micro-batches of this DP rank through Megatron's schedule with the forward step.
 
     The forward step is built from the LLM config of ``model``, so that it casts the stream inputs
-    to the dtype of ``model``. The losses are computed from the reports of the micro-batches of all DP ranks, as Megatron's
-    log computes them.
+    to the dtype of ``model``. The losses are computed from the reports of the micro-batches of
+    all DP ranks, as Megatron's log computes them.
     """
     rank = parallel_state.get_data_parallel_rank()
     batches = [
