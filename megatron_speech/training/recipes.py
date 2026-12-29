@@ -32,11 +32,20 @@ type DatasetsProvider = Callable[..., tuple[Dataset | None, Dataset | None, Data
 
 
 def build_megatron_argv(megatron_args: ConfigDict) -> list[str]:
-    """Build the command-line tokens of Megatron from ``megatron_args``, a ``megatron`` section.
+    """Build the command-line arguments that Megatron's argument parser reads for a run.
 
-    Keys may use ``-`` or ``_``. ``True`` is a bare flag; ``False`` and ``None`` drop the flag
-    (write the explicit ``no-...`` flag to turn a default-on option off); lists become
-    space-separated values.
+    Parameters
+    ----------
+    megatron_args
+        ``megatron`` section of the run config: Megatron's flags without ``--``, written with
+        ``-`` or ``_``.
+
+    Returns
+    -------
+    list[str]
+        The flags with ``--`` and their values. ``True`` gives a bare flag; ``False`` and
+        ``None`` drop the flag (write the explicit ``no-...`` flag to turn a default-on option
+        off); a list gives its items as separate values.
     """
     argv: list[str] = []
     for key, value in megatron_args.items():
