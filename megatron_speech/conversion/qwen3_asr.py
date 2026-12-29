@@ -181,7 +181,7 @@ class Qwen3ASRConfigReader(HFConfigReader):
         }
 
     def build_mappings(self) -> list[MegatronParamMapping]:
-        """Build the table of Hugging Face's ``Qwen3ASRForConditionalGeneration``.
+        """Build the table that ``MappingBridge`` loads the weights of a released Qwen3-ASR with.
 
         - Encoder: ``ENCODER_MAPPINGS`` under ``model.audio_tower``.
         - Projector: ``PROJECTOR_MAPPINGS`` under ``model.multi_modal_projector``.
