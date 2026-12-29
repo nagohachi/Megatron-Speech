@@ -1,6 +1,6 @@
 import logging
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -93,39 +93,34 @@ def build_layer(config: TransformerConfig, layer_kind: str) -> TransformerLayer:
     return build_module(layer_spec, config=config, layer_number=1).cuda()
 
 
-@pytest.fixture(name="transformer_configs")
-def build_transformer_configs(
-    layer_kind: str, dtype: torch.dtype, tensor_parallel_size: int, sequence_parallel: bool
-) -> tuple[TransformerConfig, TransformerConfig]:
-    """Build the configs of the layer under test, in ``dtype``, and of its fp32 reference."""
+@pytest.fixture(name="reference_config")
+def build_reference_config(
+    layer_kind: str, tensor_parallel_size: int, sequence_parallel: bool
+) -> TransformerConfig:
+    """Build the fp32 config of the reference layer."""
     if sequence_parallel and tensor_parallel_size == 1:
         pytest.skip("sequence parallelism needs more than one tensor parallel rank")
-    return (
-        build_transformer_config(layer_kind, dtype, tensor_parallel_size, sequence_parallel),
-        build_transformer_config(
-            layer_kind, torch.float32, tensor_parallel_size, sequence_parallel
-        ),
+    return build_transformer_config(
+        layer_kind, torch.float32, tensor_parallel_size, sequence_parallel
     )
 
 
 @pytest.fixture(name="reference_layer")
-def build_reference_layer(
-    transformer_configs: tuple[TransformerConfig, TransformerConfig], layer_kind: str
-) -> TransformerLayer:
+def build_reference_layer(reference_config: TransformerConfig, layer_kind: str) -> TransformerLayer:
     """Build the fp32 layer without LoRA that the reference runs."""
-    return build_layer(transformer_configs[1], layer_kind)
+    return build_layer(reference_config, layer_kind)
 
 
 @pytest.fixture(name="full_adapters")
 def build_full_adapters(
-    transformer_configs: tuple[TransformerConfig, TransformerConfig], dtype: torch.dtype
+    reference_config: TransformerConfig, dtype: torch.dtype
 ) -> dict[str, FullAdapter]:
     """Build random A and B of every adapted linear layer, the same on every rank.
 
     B is not 0, as LoRA initializes it, so that the update shows in the outputs. The values are
     rounded to ``dtype``, so that the layer under test and the reference hold the same ones.
     """
-    config = transformer_configs[1]
+    config = reference_config
     hidden_size = config.hidden_size
     num_query_groups = config.num_query_groups or config.num_attention_heads
     q_size = config.num_attention_heads * config.kv_channels
@@ -158,14 +153,17 @@ def build_full_adapters(
 
 @pytest.fixture(name="lora_layer")
 def build_lora_layer(
-    transformer_configs: tuple[TransformerConfig, TransformerConfig],
+    reference_config: TransformerConfig,
+    dtype: torch.dtype,
     layer_kind: str,
     reference_layer: TransformerLayer,
     full_adapters: dict[str, FullAdapter],
     tensor_parallel_size: int,
 ) -> TransformerLayer:
-    """Build the layer with the reference's weights, LoRA, and this rank's part of the adapters."""
-    layer = build_layer(transformer_configs[0], layer_kind)
+    """Build the layer in ``dtype`` with the reference's weights, LoRA, and this rank's part of
+    the adapters."""
+    config = replace(reference_config, params_dtype=dtype, bf16=dtype == torch.bfloat16)
+    layer = build_layer(config, layer_kind)
     reference_weights = reference_layer.state_dict()
     with torch.no_grad():
         for name, value in layer.state_dict().items():
@@ -192,11 +190,11 @@ def build_lora_layer(
 
 @pytest.fixture(name="layer_input")
 def build_layer_input(
-    transformer_configs: tuple[TransformerConfig, TransformerConfig], tensor_parallel_size: int
+    reference_config: TransformerConfig, tensor_parallel_size: int
 ) -> torch.Tensor:
     """Build the fp32 ``[sequence, batch, hidden]`` input, split over TP with sequence
     parallelism."""
-    config = transformer_configs[1]
+    config = reference_config
     generator = torch.Generator().manual_seed(3)
     full_input = torch.randn(SEQUENCE_LENGTH, BATCH_SIZE, config.hidden_size, generator=generator)
     if config.sequence_parallel:
