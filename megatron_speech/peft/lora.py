@@ -95,17 +95,16 @@ class LoRALinear(torch.nn.Module):
         self.scale = lora_config.lora_alpha / lora_config.r
         tp_size = base.tp_size
         num_output_features, num_input_features = base.weight.shape
-        # Query groups of linear_qkv on this rank, whose q, k and v follow one another.
-        self.num_query_groups = None
-        if name == "linear_qkv":
-            num_query_groups = self.config.num_query_groups or self.config.num_attention_heads
-            self.num_query_groups = num_query_groups // tp_size
+        self.name = name
+        num_query_groups = self.config.num_query_groups or self.config.num_attention_heads
+        # linear_qkv holds q, k and v of each query group on this rank one after another.
+        self.num_query_groups_per_rank = num_query_groups // tp_size
 
         def list_output_sizes() -> list[int]:
             """List the output features on this rank of each projection of the base."""
-            if self.num_query_groups is not None:
+            if name == "linear_qkv":
                 heads_per_group = self.config.num_attention_heads // num_query_groups
-                kv_size = self.num_query_groups * self.config.kv_channels
+                kv_size = self.num_query_groups_per_rank * self.config.kv_channels
                 return [heads_per_group * kv_size, kv_size, kv_size]
             if name == "linear_fc1" and self.config.gated_linear_unit:
                 return [num_output_features // 2] * 2
@@ -205,12 +204,12 @@ class LoRALinear(torch.nn.Module):
 
         def join_projection_outputs(projection_outputs: list[torch.Tensor]) -> torch.Tensor:
             """Join the outputs of the projections in the order of the base's output features."""
-            if self.num_query_groups is None:
+            if self.name != "linear_qkv":
                 return torch.cat(projection_outputs, dim=-1)
             # Megatron's linear_qkv holds q, k and v of one query group after another.
             leading_shape = projection_outputs[0].shape[:-1]
             grouped_outputs = [
-                projection_output.reshape(*leading_shape, self.num_query_groups, -1)
+                projection_output.reshape(*leading_shape, self.num_query_groups_per_rank, -1)
                 for projection_output in projection_outputs
             ]
             return torch.cat(grouped_outputs, dim=-1).reshape(*leading_shape, -1)
