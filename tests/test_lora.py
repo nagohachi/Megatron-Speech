@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 LORA_CONFIG = LoRAConfig(r=4, lora_alpha=8.0)
 SEQUENCE_LENGTH = 8
+# Layers that TE splits over their input features; the others split over their outputs.
+ROW_PARALLEL_LAYER_NAMES = ("linear_proj", "linear_fc2")
 BATCH_SIZE = 2
 # Transformer layers of the two kinds that LoRA adapts in the speech LLM: the LLM's, with
 # RMSNorm, grouped query attention and a gated MLP without biases, and the encoder's, with
@@ -269,6 +271,42 @@ def run_reference_layer(
     config = reference_layer.config
     tp_rank = parallel_state.get_tensor_model_parallel_rank()
     scale = LORA_CONFIG.lora_alpha / LORA_CONFIG.r
+
+    def merge_updates(name: str, adapter: FullAdapter) -> torch.Tensor:
+        """Place the updates of the projections of layer ``name`` as its weight on this rank."""
+        updates = [
+            scale * lora_b @ lora_a
+            for lora_a, lora_b in zip(adapter.lora_a, adapter.lora_b, strict=True)
+        ]
+        if name.endswith(ROW_PARALLEL_LAYER_NAMES):
+            return updates[0].chunk(tensor_parallel_size, dim=1)[tp_rank]
+        if name.endswith("linear_qkv"):
+            return merge_qkv_weights(config, *updates).chunk(tensor_parallel_size)[tp_rank]
+        # A gated linear_fc1 holds this rank's part of gate, then of up.
+        return torch.cat([update.chunk(tensor_parallel_size)[tp_rank] for update in updates])
+
+    def cut_gradients(name: str, adapter: FullAdapter) -> dict[str, torch.Tensor]:
+        """Sum the gradients of A and B over TP and cut them to this rank's parameters.
+
+        Each rank's gradient comes from its part of the weights, and with sequence parallelism
+        from its part of the sequence.
+        """
+        for param in adapter.lora_a + adapter.lora_b:
+            torch.distributed.all_reduce(
+                param.grad, group=parallel_state.get_tensor_model_parallel_group()
+            )
+        if name.endswith(ROW_PARALLEL_LAYER_NAMES):
+            return {
+                f"{name}.lora_a": adapter.lora_a[0].grad.chunk(tensor_parallel_size, dim=1)[
+                    tp_rank
+                ],
+                f"{name}.lora_b.0": adapter.lora_b[0].grad,
+            }
+        return {f"{name}.lora_a": torch.cat([lora_a.grad for lora_a in adapter.lora_a])} | {
+            f"{name}.lora_b.{index}": lora_b.grad.chunk(tensor_parallel_size)[tp_rank]
+            for index, lora_b in enumerate(adapter.lora_b)
+        }
+
     leaves = {
         name: FullAdapter(
             [lora_a.clone().requires_grad_() for lora_a in adapter.lora_a],
@@ -276,20 +314,11 @@ def run_reference_layer(
         )
         for name, adapter in full_adapters.items()
     }
-    weights = {}
-    for name, adapter in leaves.items():
-        updates = [
-            scale * lora_b @ lora_a
-            for lora_a, lora_b in zip(adapter.lora_a, adapter.lora_b, strict=True)
-        ]
-        layer_name = name.rpartition(".")[2]
-        if layer_name == "linear_qkv":
-            update = merge_qkv_weights(config, *updates).chunk(tensor_parallel_size)[tp_rank]
-        elif layer_name in ("linear_proj", "linear_fc2"):
-            update = updates[0].chunk(tensor_parallel_size, dim=1)[tp_rank]
-        else:  # a gated linear_fc1 holds this rank's part of gate, then of up
-            update = torch.cat([part.chunk(tensor_parallel_size)[tp_rank] for part in updates])
-        weights[f"{name}.weight"] = reference_layer.get_parameter(f"{name}.weight") + update
+    weights = {
+        f"{name}.weight": reference_layer.get_parameter(f"{name}.weight")
+        + merge_updates(name, adapter)
+        for name, adapter in leaves.items()
+    }
     layer_input = layer_input.detach().clone().requires_grad_()
     output, _ = torch.func.functional_call(
         reference_layer, weights, (layer_input,), {"attention_mask": None}
@@ -297,27 +326,7 @@ def run_reference_layer(
     calc_loss(output).backward()
     adapter_gradients = {}
     for name, adapter in leaves.items():
-        gradients = {
-            "lora_a": [lora_a.grad for lora_a in adapter.lora_a],
-            "lora_b": [lora_b.grad for lora_b in adapter.lora_b],
-        }
-        # Each rank's gradient comes from its part of the weights, and with sequence parallelism
-        # from its part of the sequence.
-        for gradient in gradients["lora_a"] + gradients["lora_b"]:
-            torch.distributed.all_reduce(
-                gradient, group=parallel_state.get_tensor_model_parallel_group()
-            )
-        if name.rpartition(".")[2] not in ("linear_proj", "linear_fc2"):
-            adapter_gradients[f"{name}.lora_a"] = torch.cat(gradients["lora_a"])
-            for index, gradient in enumerate(gradients["lora_b"]):
-                adapter_gradients[f"{name}.lora_b.{index}"] = gradient.chunk(tensor_parallel_size)[
-                    tp_rank
-                ]
-        else:
-            adapter_gradients[f"{name}.lora_a"] = gradients["lora_a"][0].chunk(
-                tensor_parallel_size, dim=1
-            )[tp_rank]
-            adapter_gradients[f"{name}.lora_b.0"] = gradients["lora_b"][0]
+        adapter_gradients |= cut_gradients(name, adapter)
     return LayerOutputs(output.detach(), layer_input.grad, adapter_gradients)
 
 
