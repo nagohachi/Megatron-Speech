@@ -32,7 +32,6 @@ SEQUENCE_LENGTH = 8
 # Layers that TE splits over their input features; the others split over their outputs.
 ROW_PARALLEL_LAYER_NAMES = ("linear_proj", "linear_fc2")
 BATCH_SIZE = 2
-# The encoder's LayerNorm is zero-centered, so that both ways of reading a norm weight are tested.
 # "llm" is a layer like Qwen3's, "encoder" one like Qwen3-ASR's encoder, and "separate-norm" the
 # LLM's layer with its norms as layers of their own, so that the linear layers that LoRA adapts
 # are TEColumnParallelLinear without a fused norm.
@@ -76,6 +75,7 @@ def build_transformer_config(
     elif layer_kind == "encoder":
         kind_settings = {
             "normalization": "LayerNorm",
+            # Zero-centered, so that both ways of reading a norm weight are tested.
             "layernorm_zero_centered_gamma": True,
             "add_bias_linear": True,
         }
