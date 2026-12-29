@@ -1,5 +1,4 @@
 import logging
-import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -15,6 +14,7 @@ from megatron.core.transformer.spec_utils import build_module
 from megatron.core.transformer.transformer_layer import TransformerLayer
 
 from megatron_speech.peft.lora import LORA_TARGET_MODULES, LoRAConfig, LoRALinear, apply_lora
+from tests.hf_reference import take_rank0_path
 from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
 
 pytestmark = pytest.mark.gpu
@@ -426,7 +426,7 @@ def test_whole_adapter_parameters_match_over_tensor_parallel_ranks(
 
 @WITH_LAYER_KINDS
 def test_checkpoint_restores_adapters(
-    new_lora_layer: TransformerLayer, plain_layer: TransformerLayer
+    new_lora_layer: TransformerLayer, plain_layer: TransformerLayer, tmp_path: Path
 ) -> None:
     """Check that Megatron's distributed checkpoint saves A and B and loads them back."""
     tp_rank = parallel_state.get_tensor_model_parallel_rank()
@@ -437,9 +437,7 @@ def test_checkpoint_restores_adapters(
                 seed = 5 + (tp_rank if getattr(param, "tensor_model_parallel", False) else 0)
                 generator = torch.Generator().manual_seed(seed)
                 param.copy_(torch.randn(param.shape, generator=generator))
-    checkpoint_dirs = [tempfile.mkdtemp() if torch.distributed.get_rank() == 0 else None]
-    torch.distributed.broadcast_object_list(checkpoint_dirs)
-    checkpoint_dir = Path(checkpoint_dirs[0])
+    checkpoint_dir = take_rank0_path(tmp_path)
     dist_checkpointing.save(new_lora_layer.sharded_state_dict(), checkpoint_dir)
     loaded_layer = plain_layer
     apply_lora(loaded_layer, LORA_CONFIG)
