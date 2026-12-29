@@ -143,7 +143,6 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    # The features of one utterance take 3 ms on one CPU thread. With a thread per core, the
-    # threads wait for one another on a busy server, and the transcription took over 4 times longer.
+    # The features are small tensors, one utterance each; more threads only wait for one another.
     torch.set_num_threads(1)
     main()
