@@ -19,4 +19,6 @@ recipe は、抽象 base class `CorpusRecipe`（`megatron_speech/data/recipes/ba
 
 書き起こしは、Shar に書き出すときに recipe の `normalize_transcript` で正規化する。正規化は、書き起こしを、そのコーパスで学習したモデルに書かせる形（大文字と小文字、句読点、数字の書き方など）にそろえる処理である。正規化の内容はコーパスごとに決め、`normalize_transcript` の docstring に書く。
 
-コーパスを加えるときは、`CorpusRecipe` を継承し、`build_cuts` と `normalize_transcript` を実装した class を module に書き、`RECIPES` に登録する。
+WER を測るときは、参照と仮説の両方を recipe の `normalize_for_scoring` で正規化してから単語を比べる。表記だけの違い（句読点や数字の書き方など）を誤りに数えないための処理で、詳細は [docs/evaluation.md](evaluation.md) にある。
+
+コーパスを加えるときは、`CorpusRecipe` を継承し、`build_cuts`、`normalize_transcript`、`normalize_for_scoring` を実装した class を module に書き、`RECIPES` に登録する。

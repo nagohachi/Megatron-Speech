@@ -20,3 +20,12 @@ class CorpusRecipe(ABC):
 
         The transcripts are normalized with it when the shards are written.
         """
+
+    @abstractmethod
+    def normalize_for_scoring(self, transcript: str) -> str:
+        """Return ``transcript`` in the form whose words are compared when the WER is measured.
+
+        References and hypotheses are both normalized with it, so that differences in writing,
+        such as case and punctuation, are not counted as errors. The words are separated by
+        spaces.
+        """
