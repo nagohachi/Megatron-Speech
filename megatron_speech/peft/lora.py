@@ -64,6 +64,23 @@ class LoRALinear(torch.nn.Module):
 
         A has Hugging Face PEFT's initialization, the same on every tensor parallel rank, and B
         is 0, so the layer first gives the output of ``base``.
+
+        Parameters
+        ----------
+        base
+            ``TELayerNormColumnParallelLinear``, ``TEColumnParallelLinear`` or
+            ``TERowParallelLinear``.
+        name
+            Name of ``base`` in its transformer layer. ``linear_qkv`` gets A and B for each of q,
+            k and v, and ``linear_fc1`` of a gated MLP for each of gate and up; other layers get
+            one pair.
+        lora_config
+            Rank and scale of the adapters.
+
+        Raises
+        ------
+        ValueError
+            When ``base`` is not one of the three Transformer Engine layers.
         """
         super().__init__()
         if isinstance(base, (TELayerNormColumnParallelLinear, TEColumnParallelLinear)):
