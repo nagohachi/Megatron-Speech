@@ -13,17 +13,18 @@ data:
   valid_shar_dirs: [data/librispeech/shar/dev-clean]
   language: English
   token_bucketing_config:
-    max_tokens_per_batch: 4096
+    max_tokens_per_batch: 2048
     max_tokens_per_example: 1024
     # Each data worker reads this many utterances with their audio before the first row.
     buffer_size: 2000
 
 megatron:
   tensor-model-parallel-size: 1
-  global-batch-size: 8
-  train-iters: 2000
-  lr: 1.0e-5
-  min-lr: 1.0e-6
+  global-batch-size: 16
+  train-iters: 500
+  # With 1.0e-5, the loss on dev-clean rose from step 200 to the end of 2000 steps.
+  lr: 1.0e-6
+  min-lr: 1.0e-7
   lr-decay-style: cosine
   lr-warmup-iters: 100
   weight-decay: 0.01
@@ -31,5 +32,5 @@ megatron:
   bf16: true
   use-distributed-optimizer: true
   log-interval: 10
-  eval-interval: 200
+  eval-interval: 100
   eval-iters: 4

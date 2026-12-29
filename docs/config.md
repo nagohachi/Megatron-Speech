@@ -26,12 +26,12 @@ data:
   valid_shar_dirs: [<Shar のディレクトリ>]
   language: English
   token_bucketing_config:
-    max_tokens_per_batch: 4096
+    max_tokens_per_batch: 2048
     max_tokens_per_example: 1024
 
 megatron:
-  global-batch-size: 8
-  train-iters: 2000
+  global-batch-size: 16
+  train-iters: 500
 ```
 
 ### model
