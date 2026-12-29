@@ -72,43 +72,47 @@ def build_sharded_state_dict(component: MegatronModule) -> ShardedStateDict:
     return component.sharded_state_dict(metadata={"dp_cp_group": dp_cp_group})
 
 
-@pytest.mark.gpu
-@pytest.mark.parametrize(
-    "build_component",
-    [build_encoder, build_mlp_projector, build_qformer_projector, build_adaln_mlp_head],
-)
-def test_checkpoint_restores_every_rank(
-    build_component: ComponentBuilder, tensor_parallel_size: int, tmp_path: Path
-) -> None:
-    """Check that a Megatron checkpoint gives each rank back its own part of the parameters."""
+@pytest.fixture(name="component")
+def build_component_with_rank_values(
+    build_component: ComponentBuilder, tensor_parallel_size: int
+) -> MegatronModule:
+    """Build the component with random parameters; the split ones differ between the ranks."""
     llm_config = TransformerConfig(
         num_layers=1,
         hidden_size=48,
         num_attention_heads=tensor_parallel_size,
         tensor_model_parallel_size=tensor_parallel_size,
     )
-    pg_collection = ProcessGroupCollection.use_mpu_process_groups()
-    component = build_component(llm_config, pg_collection).cuda()
-    checkpoint_dir = take_rank0_path(tmp_path)
+    component = build_component(llm_config, ProcessGroupCollection.use_mpu_process_groups()).cuda()
     with torch.no_grad():
         for param in component.parameters():
-            # The values of a split parameter differ between the ranks.
-            rank_seed = (
-                torch.distributed.get_rank()
-                if getattr(param, "tensor_model_parallel", False)
-                else 0
-            )
-            generator = torch.Generator("cuda").manual_seed(rank_seed)
-            param.normal_(generator=generator)
-    saved_params = {
-        param_name: param.detach().clone() for param_name, param in component.named_parameters()
-    }
+            is_split = getattr(param, "tensor_model_parallel", False)
+            seed = torch.distributed.get_rank() if is_split else 0
+            param.normal_(generator=torch.Generator("cuda").manual_seed(seed))
+    return component
+
+
+@pytest.fixture(name="checkpoint_dir")
+def save_component(component: MegatronModule, tmp_path: Path) -> Path:
+    """Save the component as a Megatron checkpoint; return the directory that every rank reads."""
+    checkpoint_dir = take_rank0_path(tmp_path)
     dist_checkpointing.save(build_sharded_state_dict(component), str(checkpoint_dir))
+    return checkpoint_dir
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "build_component",
+    [build_encoder, build_mlp_projector, build_qformer_projector, build_adaln_mlp_head],
+)
+def test_checkpoint_restores_every_rank(component: MegatronModule, checkpoint_dir: Path) -> None:
+    """Check that a Megatron checkpoint gives each rank back its own part of the parameters."""
+    saved_params = {name: param.detach().clone() for name, param in component.named_parameters()}
     with torch.no_grad():
         for param in component.parameters():
             param.zero_()
     component.load_state_dict(
         dist_checkpointing.load(build_sharded_state_dict(component), str(checkpoint_dir))
     )
-    for param_name, param in component.named_parameters():
-        assert torch.equal(param, saved_params[param_name]), param_name
+    for name, param in component.named_parameters():
+        assert torch.equal(param, saved_params[name]), name
