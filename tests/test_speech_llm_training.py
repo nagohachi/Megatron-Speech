@@ -1,0 +1,269 @@
+import logging
+import math
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable
+from itertools import islice, pairwise
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+from megatron.training.models.base import ModelConfig
+from safetensors.torch import load_file
+from torch.distributed.checkpoint import FileSystemReader
+from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
+
+from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoderConfig
+from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMel
+from megatron_speech.data.provider import AudioTextDatasetsProvider
+from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
+from megatron_speech.models.speech_llm import SpeechLLMConfig
+from megatron_speech.training.config import ConfigDict
+from megatron_speech.training.recipes import SpeechLLMRecipe
+from tests.hf_audio_inputs import HF_MODEL, build_hf_audio_inputs
+from tests.noise_shar import write_noise_shar
+from tests.numerical_error import TOLERANCES, WITH_DTYPES
+
+logger = logging.getLogger(__name__)
+
+pytestmark = [
+    pytest.mark.gpu,
+    pytest.mark.skipif(
+        int(os.environ.get("WORLD_SIZE", "1")) > 1, reason="each test starts its own training"
+    ),
+]
+
+# Silencing the audio changes the loss of the small model by 3e-2 of it; with Hugging Face's
+# default of 0.02, by only 6e-7.
+INITIALIZER_RANGE = 0.3
+NUM_STEPS = 10
+NUM_ROWS_PER_STEP = 2
+# 0.5 s to 1.3 s of audio at 16 kHz.
+UTTERANCE_LENGTHS = [8000 + 640 * index for index in range(20)]
+
+
+@pytest.fixture(name="hf_dir", scope="module")
+def build_hf_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Save a small Qwen3-ASR with random weights and the tokenizer of the released one."""
+    processor = AutoProcessor.from_pretrained(HF_MODEL)
+    hf_config = Qwen3ASRConfig(
+        audio_config={
+            "d_model": 32,
+            "encoder_layers": 1,
+            "encoder_attention_heads": 4,
+            "encoder_ffn_dim": 64,
+            "downsample_hidden_size": 8,
+            "output_dim": 64,
+            "initializer_range": INITIALIZER_RANGE,
+        },
+        text_config={
+            "vocab_size": 151936,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 16,
+            "max_position_embeddings": 1024,
+            "initializer_range": INITIALIZER_RANGE,
+        },
+        audio_token_id=processor.audio_token_id,
+        initializer_range=INITIALIZER_RANGE,
+    )
+    hf_dir = tmp_path_factory.mktemp("hf")
+    torch.manual_seed(0)
+    Qwen3ASRForConditionalGeneration(hf_config).save_pretrained(hf_dir)
+    processor.save_pretrained(hf_dir)
+    return hf_dir
+
+
+@pytest.fixture(name="run_config", scope="module")
+def build_run_config(hf_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> ConfigDict:
+    """Build the run config that trains the small model on noise."""
+    shar_dir = write_noise_shar(
+        tmp_path_factory.mktemp("data"), UTTERANCE_LENGTHS, sampling_rate=16000
+    )
+    return {
+        "model": {"type": "speech_llm", "hf_checkpoint": str(hf_dir)},
+        "data": {
+            "train_shar_dirs": [str(shar_dir)],
+            "valid_shar_dirs": [str(shar_dir)],
+            "language": "English",
+            "token_bucketing_config": {
+                "max_tokens_per_batch": 256,
+                "max_tokens_per_example": 128,
+                "num_buckets": 2,
+                "buffer_size": 20,
+            },
+        },
+        "megatron": {
+            "global-batch-size": NUM_ROWS_PER_STEP,
+            "lr": 1.0e-2,
+            "bf16": True,
+            "log-interval": 1,
+            "eval-interval": 5,
+            "eval-iters": 1,
+        },
+    }
+
+
+@pytest.fixture(name="run_training", scope="module")
+def build_training_command(
+    run_config: ConfigDict, tmp_path_factory: pytest.TempPathFactory
+) -> Callable[..., str]:
+    """Build a function that trains the small model in new processes and returns the log.
+
+    The function takes overrides of the run config, such as ``megatron.train-iters=2``, and the
+    number of tensor parallel ranks.
+    """
+    config_path = tmp_path_factory.mktemp("run") / "run.yaml"
+    config_path.write_text(yaml.safe_dump(run_config))
+
+    def run_training(*overrides: str, tensor_parallel_size: int = 1) -> str:
+        """Train with ``overrides`` and return what the training logs."""
+        command = [sys.executable, "-m", "torch.distributed.run", "--standalone"]
+        command += ["--nproc-per-node", str(tensor_parallel_size)]
+        command += ["-m", "megatron_speech.training.train", "--config", str(config_path)]
+        command += [f"megatron.tensor-model-parallel-size={tensor_parallel_size}", *overrides]
+        process = subprocess.run(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
+        )
+        assert process.returncode == 0, process.stdout[-5000:]
+        return process.stdout
+
+    return run_training
+
+
+@pytest.fixture(name="checkpoint_dir", scope="module")
+def build_checkpoint_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Return the directory of the checkpoints of the training that the tests share."""
+    return tmp_path_factory.mktemp("checkpoint")
+
+
+@pytest.fixture(name="training_log", scope="module")
+def train_small_model(run_training: Callable[..., str], checkpoint_dir: Path) -> str:
+    """Train the small model from the Hugging Face weights and return the log."""
+    return run_training(f"megatron.train-iters={NUM_STEPS}", f"megatron.save={checkpoint_dir}")
+
+
+@pytest.fixture(name="hf_loss", scope="module")
+def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
+    """Run Hugging Face's model in fp32 on the utterances of the first step, one at a time.
+
+    The rows of the step are read again with the train loader, whose order the seed fixes.
+    Returns the mean loss over the target tokens.
+    """
+    recipe = SpeechLLMRecipe(run_config)
+    encoder_section = {
+        key: value for key, value in recipe.model_section["encoder"].items() if key != "type"
+    }
+    encoder_config = Qwen3ASREncoderConfig(**encoder_section)
+    log_mel_config = recipe.build_log_mel_config()
+    example_builder = Qwen3ASRExampleBuilder(
+        recipe.processor, log_mel_config, encoder_config, recipe.language, recipe.force_language
+    )
+    provider = AudioTextDatasetsProvider(
+        recipe.data_config, example_builder, 1, num_microbatches_per_evaluation=1
+    )
+    model = Qwen3ASRForConditionalGeneration.from_pretrained(hf_dir, dtype=torch.float32).cuda()
+    log_mel = Qwen3ASRLogMel(log_mel_config)
+    summed_loss, num_target_tokens = 0.0, 0.0
+    for batch in islice(provider.build_train_loader(0, 1), NUM_ROWS_PER_STEP):
+        segments = pairwise(batch.cu_seqlens.tolist())
+        for waveform, (start, end) in zip(batch.waveforms, segments, strict=True):
+            with torch.no_grad():
+                logits = model(
+                    input_ids=batch.input_ids[:, start:end].cuda(),
+                    **build_hf_audio_inputs(log_mel([waveform]), encoder_config),
+                ).logits[0]
+            losses = torch.nn.functional.cross_entropy(
+                logits, batch.labels[0, start:end].cuda(), reduction="none"
+            )
+            loss_mask = batch.loss_mask[0, start:end].cuda()
+            summed_loss += (losses * loss_mask).sum().item()
+            num_target_tokens += loss_mask.sum().item()
+    return summed_loss / num_target_tokens
+
+
+@WITH_DTYPES
+@pytest.mark.parametrize("tensor_parallel_size", [1, 2], ids=["tp1", "tp2"])
+def test_first_loss_matches_hf(
+    run_training: Callable[..., str],
+    hf_loss: float,
+    dtype: torch.dtype,
+    tensor_parallel_size: int,
+) -> None:
+    """Check that the loss before the first update is Hugging Face's on the same utterances."""
+    if torch.cuda.device_count() < tensor_parallel_size:
+        pytest.skip("needs a GPU for each tensor parallel rank")
+    log = run_training(
+        "megatron.train-iters=1",
+        f"megatron.bf16={dtype == torch.bfloat16}",
+        "data.valid_shar_dirs=[]",
+        tensor_parallel_size=tensor_parallel_size,
+    )
+    [loss] = re.findall(r"iteration +1/.* lm loss: (\S+) ", log)
+    error = abs(float(loss) - hf_loss) / hf_loss
+    logger.info("%s, TP=%d: loss relative error %.2e", dtype, tensor_parallel_size, error)
+    assert error < TOLERANCES[dtype]
+
+
+def test_frozen_encoder_keeps_hf_weights(
+    run_training: Callable[..., str], hf_dir: Path, tmp_path: Path
+) -> None:
+    """Check that ``model.frozen_components`` trains the projector but not the encoder."""
+    run_training(
+        "model.frozen_components=[encoder]",
+        "megatron.train-iters=2",
+        "megatron.bf16=False",
+        f"megatron.save={tmp_path}",
+    )
+    checkpoint_dir = tmp_path / "iter_0000002"
+    encoder_name = "modality_submodules.audio.encoders.encoder.conv2d1.weight"
+    projector_name = "modality_submodules.audio.input_projections.0.layers.0.weight"
+    metadata = FileSystemReader(checkpoint_dir).read_metadata().state_dict_metadata
+    checkpoint_encoder_weight = torch.empty(metadata[encoder_name].size)
+    checkpoint_projector_weight = torch.empty(metadata[projector_name].size)
+    torch.distributed.checkpoint.load(
+        {encoder_name: checkpoint_encoder_weight, projector_name: checkpoint_projector_weight},
+        checkpoint_id=checkpoint_dir,
+        no_dist=True,
+    )
+    hf_weights = load_file(hf_dir / "model.safetensors")
+    hf_encoder_weight = hf_weights["model.audio_tower.conv2d1.weight"]
+    hf_projector_weight = hf_weights["model.multi_modal_projector.linear_1.weight"]
+    assert torch.equal(checkpoint_encoder_weight, hf_encoder_weight)
+    assert not torch.equal(checkpoint_projector_weight, hf_projector_weight)
+
+
+def test_training_lowers_loss(training_log: str) -> None:
+    """Check that each step logs a finite loss and gradient norm and that the loss falls."""
+    steps = re.findall(r"iteration +\d+/.* lm loss: (\S+) .* grad norm: (\S+) ", training_log)
+    assert len(steps) == NUM_STEPS
+    assert all(math.isfinite(float(value)) for step in steps for value in step)
+    assert float(steps[-1][0]) < 0.8 * float(steps[0][0])
+
+
+def test_checkpoint_holds_model_config(training_log: str, checkpoint_dir: Path) -> None:
+    """Check that the model config is restored from the run config saved with the checkpoint."""
+    path = checkpoint_dir / f"iter_{NUM_STEPS:07d}" / "run_config.yaml"
+    model_config = ModelConfig.from_dict(yaml.safe_load(path.read_text())["model"])
+    assert isinstance(model_config, SpeechLLMConfig)
+    assert model_config.encoder_config.d_model == 32
+
+
+def test_training_resumes_from_checkpoint(
+    training_log: str, run_training: Callable[..., str], checkpoint_dir: Path
+) -> None:
+    """Check that a second run continues after the saved step, not from the first one."""
+    resumed_log = run_training(
+        f"megatron.train-iters={NUM_STEPS + 2}",
+        f"megatron.load={checkpoint_dir}",
+        # The resumed run has more steps, which Megatron refuses without this flag.
+        "megatron.override-opt-param-scheduler=True",
+    )
+    steps = re.findall(r"iteration +(\d+)/", resumed_log)
+    assert [int(step) for step in steps] == [NUM_STEPS + 1, NUM_STEPS + 2]

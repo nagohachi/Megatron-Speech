@@ -1,7 +1,8 @@
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 from itertools import islice
 from pathlib import Path
+from typing import Self
 
 from lhotse import CutSet
 from lhotse.dataset import IterableDatasetWrapper, make_worker_init_fn
@@ -11,6 +12,7 @@ from torch.utils.data import DataLoader
 from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
 from megatron_speech.data.packing import PackedAudioTextBatch
 from megatron_speech.data.sampling import TokenBucketingConfig, build_token_bucketing_sampler
+from megatron_speech.training.config import ConfigDict
 
 
 @dataclass
@@ -19,9 +21,9 @@ class AudioTextDataConfig:
 
     # Directories of lhotse Shar shards.
     train_shar_dirs: list[Path]
-    # Without directories, there is no validation.
-    valid_shar_dirs: list[Path]
     token_bucketing_config: TokenBucketingConfig
+    # Without directories, there is no validation.
+    valid_shar_dirs: list[Path] = field(default_factory=list)
     # Number of worker processes on each rank, in which the train micro-batches are sampled,
     # loaded and packed.
     num_workers: int = 1
@@ -30,6 +32,57 @@ class AudioTextDataConfig:
         """Check that the train micro-batches are made outside the training process."""
         if self.num_workers < 1:
             raise ValueError(f"num_workers must be at least 1, got {self.num_workers}")
+
+    @classmethod
+    def build(cls, data_section: ConfigDict) -> Self:
+        """Build the config from the ``data`` section of a run config.
+
+        Parameters
+        ----------
+        data_section
+            The fields of this class: ``train_shar_dirs`` and ``valid_shar_dirs`` as lists of
+            paths, the latter optional, and ``token_bucketing_config`` as a mapping of the fields
+            of ``TokenBucketingConfig``.
+
+        Raises
+        ------
+        ValueError
+            When a setting is unknown, missing or of the wrong kind; the message names it.
+        """
+
+        def check_keys(name: str, section: ConfigDict, config_class: type) -> None:
+            """Raise ValueError if ``section`` has unknown keys or lacks needed ones."""
+            config_fields = fields(config_class)
+            unknown_keys = sorted(
+                set(section) - {config_field.name for config_field in config_fields}
+            )
+            if unknown_keys:
+                raise ValueError(f"{name} has no settings {unknown_keys}")
+            missing_keys = [
+                config_field.name
+                for config_field in config_fields
+                if config_field.default is MISSING
+                and config_field.default_factory is MISSING
+                and config_field.name not in section
+            ]
+            if missing_keys:
+                raise ValueError(f"{name} needs the settings {missing_keys}")
+
+        section = dict(data_section)
+        check_keys("data", section, cls)
+        for key in {"train_shar_dirs", "valid_shar_dirs"} & section.keys():
+            shar_dirs = section[key]
+            if not isinstance(shar_dirs, list) or not all(isinstance(d, str) for d in shar_dirs):
+                raise ValueError(f"data.{key} must be a list of paths, got {shar_dirs!r}")
+            section[key] = [Path(shar_dir) for shar_dir in shar_dirs]
+        bucketing_section = section["token_bucketing_config"]
+        if not isinstance(bucketing_section, dict):
+            raise ValueError(
+                f"data.token_bucketing_config must be a mapping, got {bucketing_section!r}"
+            )
+        check_keys("data.token_bucketing_config", bucketing_section, TokenBucketingConfig)
+        section["token_bucketing_config"] = TokenBucketingConfig(**bucketing_section)
+        return cls(**section)
 
 
 def _list_shar_fields(shar_dirs: list[Path]) -> dict[str, list[Path]]:

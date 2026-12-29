@@ -58,6 +58,21 @@ class SpeechLLMConfig(ModelConfig):
         """Multiple to which Megatron pads the vocabulary when it builds the tokenizer."""
         return self.llm_config.make_vocab_size_divisible_by
 
+    @property
+    def vocab_size(self) -> int | None:
+        """Vocabulary of the LLM, from which Megatron counts the operations of a training step."""
+        return self.llm_config.vocab_size
+
+    @property
+    def should_pad_vocab(self) -> bool:
+        """Whether the vocabulary is padded to a multiple of ``make_vocab_size_divisible_by``."""
+        return self.llm_config.should_pad_vocab
+
+    @property
+    def share_embeddings_and_output_weights(self) -> bool:
+        """Whether the LLM's output layer uses the weights of its token embeddings."""
+        return self.llm_config.share_embeddings_and_output_weights
+
     @classmethod
     def build(cls, llm_config: GPTModelConfig, model_section: ConfigDict) -> "SpeechLLMConfig":
         """Build the config of the LLM of ``llm_config`` and the components of ``model_section``.
@@ -248,4 +263,7 @@ class SpeechLLMBuilder(GPTModelBuilder):
         vp_stage: int | None = None,
     ) -> MimoModel:
         """Build the speech LLM, which is whole on every rank whatever pipeline stage is given."""
-        return build_speech_llm(self._model_config, pg_collection)
+        model = build_speech_llm(self._model_config, pg_collection)
+        # The training loop reads the groups from the model; MimoModel does not keep them.
+        model.pg_collection = pg_collection
+        return model

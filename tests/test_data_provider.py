@@ -5,15 +5,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import soundfile as sf
 import torch
-from lhotse import CutSet, Recording, SupervisionSegment
+from lhotse import CutSet
 from lhotse.utils import compute_num_samples
 
 from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
 from megatron_speech.data.packing import AudioTextExample, PackedAudioTextBatch
 from megatron_speech.data.provider import AudioTextDataConfig, AudioTextDatasetsProvider
 from megatron_speech.data.sampling import TokenBucketingConfig
+from tests.noise_shar import write_noise_shar
 
 SAMPLING_RATE = 16000
 SAMPLES_PER_AUDIO_TOKEN = 1600
@@ -55,27 +55,8 @@ DATASET = AudioTextDataset(CharExampleBuilder(), PAD_TO_MULTIPLE)
 
 @pytest.fixture(name="shar_dir", scope="module")
 def build_shar(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Write noise of ``UTTERANCE_LENGTHS`` with transcripts as Shar shards of 10 utterances."""
-    audio_dir = tmp_path_factory.mktemp("audio")
-    rng = np.random.default_rng(0)
-    cuts = []
-    for index, num_samples in enumerate(UTTERANCE_LENGTHS):
-        audio_path = audio_dir / f"utterance-{index}.flac"
-        sf.write(audio_path, rng.standard_normal(num_samples) * 0.1, SAMPLING_RATE)
-        cut = Recording.from_file(audio_path).to_cut()
-        cut.supervisions = [
-            SupervisionSegment(
-                id=cut.recording_id,
-                recording_id=cut.recording_id,
-                start=0,
-                duration=cut.duration,
-                text=f"UTTERANCE {index}",
-            )
-        ]
-        cuts.append(cut)
-    shar_dir = tmp_path_factory.mktemp("shar")
-    CutSet.from_cuts(cuts).to_shar(shar_dir, fields={"recording": "flac"}, shard_size=10)
-    return shar_dir
+    """Write noise of ``UTTERANCE_LENGTHS`` as Shar shards."""
+    return write_noise_shar(tmp_path_factory.mktemp("shar"), UTTERANCE_LENGTHS, SAMPLING_RATE)
 
 
 @pytest.fixture(name="cuts")
@@ -234,7 +215,7 @@ def test_evaluations_reject_empty_data(provider: AudioTextDatasetsProvider) -> N
 )
 def test_provider_rejects_impossible_settings(shar_dir: Path, setting: str, value: int) -> None:
     """Check that an impossible padding or evaluation setting is rejected with its name."""
-    data_config = AudioTextDataConfig([shar_dir], [shar_dir], TOKEN_BUCKETING_CONFIG)
+    data_config = AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, [shar_dir])
     settings = {"pad_to_multiple": PAD_TO_MULTIPLE, "num_microbatches_per_evaluation": 3}
     with pytest.raises(ValueError, match=setting):
         AudioTextDatasetsProvider(data_config, CharExampleBuilder(), **{**settings, setting: value})
@@ -242,19 +223,19 @@ def test_provider_rejects_impossible_settings(shar_dir: Path, setting: str, valu
 
 def test_provider_without_validation_data_needs_no_evaluations(shar_dir: Path) -> None:
     """Check that without validation data, no micro-batches of an evaluation are needed."""
-    data_config = AudioTextDataConfig([shar_dir], [], TOKEN_BUCKETING_CONFIG)
+    data_config = AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG)
     AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
 
 
 def test_data_config_rejects_no_workers(shar_dir: Path) -> None:
     """Check that training without workers, which would sample in the training process, fails."""
     with pytest.raises(ValueError, match="num_workers"):
-        AudioTextDataConfig([shar_dir], [], TOKEN_BUCKETING_CONFIG, num_workers=0)
+        AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, num_workers=0)
 
 
 def test_loader_rejects_directories_without_shards(tmp_path: Path) -> None:
     """Check that directories without Shar shards are rejected with their paths."""
-    data_config = AudioTextDataConfig([tmp_path], [], TOKEN_BUCKETING_CONFIG)
+    data_config = AudioTextDataConfig([tmp_path], TOKEN_BUCKETING_CONFIG)
     provider = AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
     with pytest.raises(ValueError, match=re.escape(str(tmp_path))):
         provider.build_train_loader(0, 1)
