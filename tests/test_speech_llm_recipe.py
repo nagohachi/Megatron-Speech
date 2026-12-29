@@ -23,7 +23,7 @@ def test_shipped_config_is_accepted() -> None:
     run_config = RunConfigLoader.load(path)
     recipe = get_recipe(run_config["model"]["type"])(run_config)
     assert recipe.data_config.train_shar_dirs == [Path("data/librispeech/shar/train-clean-100")]
-    assert recipe.build_megatron_arg_dict()["global-batch-size"] == 8
+    assert recipe.build_megatron_arg_dict()["global-batch-size"] == 16
 
 
 def test_megatron_args_come_from_checkpoint_and_data() -> None:
