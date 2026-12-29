@@ -3,14 +3,18 @@
 ``model.type`` in the run config selects the recipe:
 
 * ``gpt``         upstream Megatron GPT model and datasets (sanity check of the entry point)
+* ``speech_llm``  audio encoder, projector and LLM, started from a Hugging Face checkpoint
 """
 
 import sys
 from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
-from typing import TypedDict
+from dataclasses import fields
+from functools import partial
+from typing import ClassVar, TypedDict
 
 import torch
+from megatron.bridge.models.hf_pretrained.causal_lm import PreTrainedCausalLM
 from megatron.core.enums import ModelType
 from megatron.training import pretrain
 from megatron.training.argument_utils import (
@@ -20,11 +24,19 @@ from megatron.training.argument_utils import (
 )
 from megatron.training.arguments import parse_and_validate_args
 from megatron.training.config import DataConfig
-from megatron.training.global_vars import set_run_config
+from megatron.training.global_vars import get_run_config, set_run_config
 from megatron.training.models.base import ModelConfig
 from torch.utils.data import Dataset
+from transformers import AutoConfig, AutoProcessor, Qwen3ASRConfig
 
-from megatron_speech.training.config import ConfigDict
+from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMelConfig
+from megatron_speech.conversion.bridge import MappingBridge
+from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
+from megatron_speech.data.provider import AudioTextDataConfig, AudioTextDatasetsProvider
+from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
+from megatron_speech.models.speech_llm import SpeechLLMConfig
+from megatron_speech.training.config import ConfigDict, RunConfigLoader
+from megatron_speech.training.speech_llm_step import SpeechLLMForwardStep
 
 type LossFunc = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]]
 type ForwardStep = Callable[..., tuple[torch.Tensor, LossFunc]]
@@ -66,6 +78,7 @@ class PretrainKwargs(TypedDict, total=False):
     """Optional keyword arguments of ``megatron.training.pretrain`` that recipes set."""
 
     get_embedding_ranks: Callable[[list[int]], list[int]]
+    build_tokenizer: bool
 
 
 class Recipe:
@@ -160,8 +173,170 @@ class GPTRecipe(Recipe):
         return {"get_embedding_ranks": pretrain_gpt.get_embedding_ranks}
 
 
+class SpeechLLMRecipe(Recipe):
+    """Recipe that trains a speech LLM from a Hugging Face checkpoint of Qwen3-ASR.
+
+    - Shape: the components and the LLM of ``model.hf_checkpoint``; the values that the run
+      config writes under ``model`` and ``megatron`` replace those of the checkpoint.
+    - Weights: read from the checkpoint each time the model is built.
+    - Data: lhotse Shar shards, packed into rows by ``AudioTextDatasetsProvider``.
+    """
+
+    # Settings that the run config can write under ``model``.
+    MODEL_KEYS: ClassVar[set[str]] = {
+        "type",
+        "hf_checkpoint",
+        "encoder",
+        "projector",
+        "audio_token_id",
+        "frozen_components",
+    }
+    # Megatron arguments that the data loader and the loss are written for.
+    FIXED_MEGATRON_ARGS: ClassVar[ConfigDict] = {
+        "dataloader-type": "external",
+        # A micro-batch is one packed row.
+        "micro-batch-size": 1,
+        "calculate-per-token-loss": True,
+    }
+
+    def __init__(self, cfg: ConfigDict) -> None:
+        """Read the Hugging Face config that ``model.hf_checkpoint`` names and the data settings.
+
+        Raises
+        ------
+        ValueError
+            When ``model`` has an unknown setting, when ``model.hf_checkpoint`` is missing or is no
+            Qwen3-ASR, when a component has another type than the checkpoint's, when
+            ``data.language`` is missing, or when ``AudioTextDataConfig`` rejects the other
+            settings of ``data``.
+        """
+        super().__init__(cfg)
+        unknown_keys = sorted(set(cfg["model"]) - self.MODEL_KEYS)
+        if unknown_keys:
+            raise ValueError(f"model of type 'speech_llm' has no settings {unknown_keys}")
+        self.hf_checkpoint = cfg["model"].get("hf_checkpoint")
+        if not isinstance(self.hf_checkpoint, str):
+            raise ValueError(
+                "model.hf_checkpoint must be the name or the path of a Hugging Face checkpoint, "
+                f"got {self.hf_checkpoint!r}"
+            )
+        hf_config = AutoConfig.from_pretrained(self.hf_checkpoint)
+        if not isinstance(hf_config, Qwen3ASRConfig):
+            raise ValueError(
+                f"model.hf_checkpoint={self.hf_checkpoint} has the model type "
+                f"{hf_config.model_type!r}; only 'qwen3_asr' is supported"
+            )
+        self.config_reader = Qwen3ASRConfigReader(hf_config)
+        hf_section = self.config_reader.build_model_section()
+        self.model_section = RunConfigLoader.merge_dicts(hf_section, cfg["model"])
+        for key in ("encoder", "projector"):
+            section = self.model_section[key]
+            if isinstance(section, dict) and section["type"] != hf_section[key]["type"]:
+                raise ValueError(
+                    f"model.{key}.type={section['type']!r} differs from the type of "
+                    f"model.hf_checkpoint, {hf_section[key]['type']!r}"
+                )
+        data_section = dict(cfg["data"])
+        self.language = data_section.pop("language", None)
+        if not isinstance(self.language, str):
+            raise ValueError(
+                "data.language must be the full name of the language of the transcripts, such as "
+                f"English, got {self.language!r}"
+            )
+        self.force_language = data_section.pop("force_language", False)
+        self.data_config = AudioTextDataConfig.build(data_section)
+        self.processor = AutoProcessor.from_pretrained(self.hf_checkpoint)
+
+    def build_megatron_arg_dict(self) -> ConfigDict:
+        """Build the arguments of the checkpoint's LLM, with those of the run config on top."""
+        hf_args = self.config_reader.build_megatron_args()
+        # Megatron's flags can be written with - or _.
+        run_args = {key.replace("_", "-"): value for key, value in self.cfg["megatron"].items()}
+        for key, value in self.FIXED_MEGATRON_ARGS.items():
+            if run_args.get(key, value) != value:
+                raise ValueError(
+                    f"megatron.{key} must be {value!r} for a speech LLM, got {run_args[key]!r}"
+                )
+        if not self.data_config.valid_shar_dirs:
+            # Megatron evaluates at the end of a run unless this is 0.
+            run_args["eval-iters"] = 0
+        return {
+            **hf_args,
+            # The embeddings keep the rows of the checkpoint, without padding.
+            "padded-vocab-size": hf_args["vocab-size"],
+            "seq-length": self.data_config.token_bucketing_config.max_tokens_per_batch,
+            # Megatron's default is 0.1; Qwen3-ASR has no dropout.
+            "hidden-dropout": 0.0,
+            "attention-dropout": 0.0,
+            # Megatron does not build the tokenizer, so checkpoints cannot hold its files.
+            "no-save-tokenizer-assets": True,
+            **self.FIXED_MEGATRON_ARGS,
+            **run_args,
+        }
+
+    def build_model_config(self, args: Namespace) -> ModelConfig:
+        """Build the speech LLM config, with the hook that loads the checkpoint's weights."""
+        config = SpeechLLMConfig.build(gpt_config_from_args(args), self.model_section)
+        config.pre_wrap_hooks.append(
+            partial(
+                MappingBridge(self.config_reader.build_mappings()).load_weights_hf_to_megatron,
+                PreTrainedCausalLM.from_pretrained(self.hf_checkpoint),
+            )
+        )
+        return config
+
+    def build_log_mel_config(self) -> Qwen3ASRLogMelConfig:
+        """Build the log-mel settings from the feature extractor of the checkpoint."""
+        return Qwen3ASRLogMelConfig(
+            **{
+                field.name: getattr(self.processor.feature_extractor, field.name)
+                for field in fields(Qwen3ASRLogMelConfig)
+            }
+        )
+
+    def get_datasets_provider(self) -> DatasetsProvider:
+        """Return the provider of the packed rows of the Shar shards that ``data`` names."""
+        run_config = get_run_config()
+        transformer_config = run_config.model.transformer
+        validation_config = run_config.validation
+        num_rows_per_evaluation_step = (
+            validation_config.eval_global_batch_size // run_config.get_batch_parallel_size()
+        )
+        return AudioTextDatasetsProvider(
+            self.data_config,
+            Qwen3ASRExampleBuilder(
+                self.processor,
+                self.build_log_mel_config(),
+                run_config.model.encoder_config,
+                self.language,
+                self.force_language,
+            ),
+            # With sequence parallelism, each packed row is split over the tensor parallel ranks.
+            pad_to_multiple=(
+                transformer_config.tensor_model_parallel_size
+                if transformer_config.sequence_parallel
+                else 1
+            ),
+            num_microbatches_per_evaluation=(
+                validation_config.eval_iters * num_rows_per_evaluation_step
+            ),
+        )
+
+    def get_forward_step(self) -> ForwardStep:
+        """Return the forward step that computes the log-mel and the loss of the target tokens."""
+        return SpeechLLMForwardStep(get_run_config().model, self.build_log_mel_config())
+
+    def build_pretrain_kwargs(self) -> PretrainKwargs:
+        """Turn off Megatron's tokenizer; the examples are tokenized with the checkpoint's."""
+        return {"build_tokenizer": False}
+
+
+# Recipes by the names that ``model.type`` gives them.
+RECIPES: dict[str, type[Recipe]] = {"gpt": GPTRecipe, "speech_llm": SpeechLLMRecipe}
+
+
 def get_recipe(model_type: str) -> type[Recipe]:
     """Return the recipe class that ``model.type`` names."""
-    if model_type == "gpt":
-        return GPTRecipe
-    raise ValueError(f"unknown model.type {model_type!r} (expected 'gpt')")
+    if model_type not in RECIPES:
+        raise ValueError(f"unknown model.type {model_type!r} (expected one of {sorted(RECIPES)})")
+    return RECIPES[model_type]

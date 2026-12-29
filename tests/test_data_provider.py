@@ -5,15 +5,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import soundfile as sf
 import torch
-from lhotse import CutSet, Recording, SupervisionSegment
+from lhotse import CutSet
 from lhotse.utils import compute_num_samples
 
 from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
 from megatron_speech.data.packing import AudioTextExample, PackedAudioTextBatch
 from megatron_speech.data.provider import AudioTextDataConfig, AudioTextDatasetsProvider
 from megatron_speech.data.sampling import TokenBucketingConfig
+from tests.noise_shar import write_noise_shar
 
 SAMPLING_RATE = 16000
 SAMPLES_PER_AUDIO_TOKEN = 1600
@@ -55,27 +55,8 @@ DATASET = AudioTextDataset(CharExampleBuilder(), PAD_TO_MULTIPLE)
 
 @pytest.fixture(name="shar_dir", scope="module")
 def build_shar(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Write noise of ``UTTERANCE_LENGTHS`` with transcripts as Shar shards of 10 utterances."""
-    audio_dir = tmp_path_factory.mktemp("audio")
-    rng = np.random.default_rng(0)
-    cuts = []
-    for index, num_samples in enumerate(UTTERANCE_LENGTHS):
-        audio_path = audio_dir / f"utterance-{index}.flac"
-        sf.write(audio_path, rng.standard_normal(num_samples) * 0.1, SAMPLING_RATE)
-        cut = Recording.from_file(audio_path).to_cut()
-        cut.supervisions = [
-            SupervisionSegment(
-                id=cut.recording_id,
-                recording_id=cut.recording_id,
-                start=0,
-                duration=cut.duration,
-                text=f"UTTERANCE {index}",
-            )
-        ]
-        cuts.append(cut)
-    shar_dir = tmp_path_factory.mktemp("shar")
-    CutSet.from_cuts(cuts).to_shar(shar_dir, fields={"recording": "flac"}, shard_size=10)
-    return shar_dir
+    """Write noise of ``UTTERANCE_LENGTHS`` as Shar shards."""
+    return write_noise_shar(tmp_path_factory.mktemp("shar"), UTTERANCE_LENGTHS, SAMPLING_RATE)
 
 
 @pytest.fixture(name="cuts")
