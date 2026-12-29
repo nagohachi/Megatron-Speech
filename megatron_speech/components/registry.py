@@ -6,6 +6,11 @@ from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoder, Qwen3
 from megatron_speech.components.projectors.mlp import MLPProjector, MLPProjectorConfig
 from megatron_speech.training.config import ConfigDict
 
+# Config classes of the registered types, which SpeechLLMConfig takes. A new type adds its
+# config class to the union here and its entry to ENCODERS or PROJECTORS.
+type EncoderConfig = Qwen3ASREncoderConfig
+type ProjectorConfig = MLPProjectorConfig
+
 
 @dataclass(frozen=True)
 class ComponentType[ConfigT]:
@@ -72,11 +77,11 @@ class ComponentRegistry[ConfigT]:
         raise ValueError(f"no {self.kind} type has the config class {type(config).__name__}")
 
 
-ENCODERS = ComponentRegistry(
+ENCODERS = ComponentRegistry[EncoderConfig](
     "encoder", {"qwen3_asr": ComponentType(Qwen3ASREncoderConfig, Qwen3ASREncoder)}
 )
 # Q-Former is not a type: the examples hold one audio token per encoder frame, but Q-Former
 # outputs a fixed number of frames per window.
-PROJECTORS = ComponentRegistry(
+PROJECTORS = ComponentRegistry[ProjectorConfig](
     "projector", {"mlp": ComponentType(MLPProjectorConfig, MLPProjector)}
 )

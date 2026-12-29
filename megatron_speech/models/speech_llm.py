@@ -8,9 +8,12 @@ from megatron.core.transformer.spec_utils import ModuleSpec
 from megatron.training.models.gpt import GPTModelConfig, default_layer_spec
 from megatron.training.vocab_utils import calculate_padded_vocab_size
 
-from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoderConfig
-from megatron_speech.components.projectors.mlp import MLPProjectorConfig
-from megatron_speech.components.registry import ENCODERS, PROJECTORS
+from megatron_speech.components.registry import (
+    ENCODERS,
+    PROJECTORS,
+    EncoderConfig,
+    ProjectorConfig,
+)
 from megatron_speech.models.language_model import SpeechLanguageModel
 
 # Names of the audio modality and of its encoder inside MimoModel. Parameter names, and so
@@ -27,8 +30,8 @@ class SpeechLLMConfig:
     """
 
     llm_config: GPTModelConfig
-    encoder_config: Qwen3ASREncoderConfig
-    projector_config: MLPProjectorConfig
+    encoder_config: EncoderConfig
+    projector_config: ProjectorConfig
     audio_token_id: int
 
 
