@@ -7,6 +7,7 @@ from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_regi
 from megatron.core.transformer import MegatronModule, TransformerConfig
 
 from megatron_speech.components.activations import ACTIVATIONS
+from megatron_speech.components.containers import ShardedModuleList
 from megatron_speech.components.transformer_config import build_component_transformer_config
 
 
@@ -267,7 +268,7 @@ class QFormerProjector(MegatronModule):
             eps=projector_config.layer_norm_eps,
             dtype=config.params_dtype,
         )
-        self.layers = torch.nn.ModuleList(
+        self.layers = ShardedModuleList(
             QFormerLayer(
                 config,
                 projector_config,
