@@ -171,7 +171,7 @@ def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
     model = Qwen3ASRForConditionalGeneration.from_pretrained(hf_dir, dtype=torch.float32).cuda()
     log_mel = Qwen3ASRLogMel(log_mel_config)
     summed_loss, num_target_tokens = 0.0, 0.0
-    for batch in islice(provider.build_train_loader(0, 1), NUM_ROWS_PER_STEP):
+    for batch in islice(provider.build_train_loader(0, 1, 0), NUM_ROWS_PER_STEP):
         segments = pairwise(batch.cu_seqlens.tolist())
         for waveform, (start, end) in zip(batch.waveforms, segments, strict=True):
             with torch.no_grad():

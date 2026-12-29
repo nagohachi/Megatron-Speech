@@ -1,3 +1,4 @@
+import random
 from collections.abc import Iterable, Iterator
 from dataclasses import MISSING, dataclass, field, fields, replace
 from itertools import islice
@@ -7,6 +8,7 @@ from typing import Self
 from lhotse import CutSet
 from lhotse.dataset import IterableDatasetWrapper, make_worker_init_fn
 from megatron.core import parallel_state
+from megatron.training import get_train_state
 from torch.utils.data import DataLoader
 
 from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
@@ -141,16 +143,27 @@ class AudioTextDatasetsProvider:
         self.pad_to_multiple = pad_to_multiple
         self.num_microbatches_per_evaluation = num_microbatches_per_evaluation
 
-    def build_train_loader(self, data_parallel_rank: int, data_parallel_size: int) -> DataLoader:
+    def build_train_loader(
+        self, data_parallel_rank: int, data_parallel_size: int, num_consumed_rows: int
+    ) -> DataLoader:
         """Build the loader of the train micro-batches of ``data_parallel_rank``, without an end.
 
         The sampler runs in the workers, so that the shards are read outside the training
         process. The training data are not divided among the data parallel ranks: in each
         worker of each rank, all shards are read over and over, each time in an order drawn from
-        the seed, the data parallel rank and the worker. The ranks of one data parallel group
-        read in the same order.
+        the seed, ``num_consumed_rows``, the data parallel rank and the worker. The ranks of one
+        data parallel group read in the same order.
+
+        ``num_consumed_rows`` is the number of rows that all ranks were trained on before this
+        run, 0 for a new training. A resumed training so reads the data in a new order, instead
+        of training again on the utterances that it started with.
         """
-        token_bucketing_config = self.data_config.token_bucketing_config
+        # Not a sum: lhotse adds 100 per worker and 100000 per rank to the seed, so a sum could
+        # give one worker the order of the shards that another worker had before.
+        seed = random.Random(
+            f"{self.data_config.token_bucketing_config.seed} {num_consumed_rows}"
+        ).getrandbits(31)
+        token_bucketing_config = replace(self.data_config.token_bucketing_config, seed=seed)
         fields = _list_shar_fields(self.data_config.train_shar_dirs)
         dataset = AudioTextDataset(self.example_builder, self.pad_to_multiple)
         sampler = build_token_bucketing_sampler(
@@ -233,7 +246,11 @@ class AudioTextDatasetsProvider:
         """
         data_parallel_rank = parallel_state.get_data_parallel_rank()
         data_parallel_size = parallel_state.get_data_parallel_world_size()
-        train_iterator = iter(self.build_train_loader(data_parallel_rank, data_parallel_size))
+        train_iterator = iter(
+            self.build_train_loader(
+                data_parallel_rank, data_parallel_size, get_train_state().consumed_train_samples
+            )
+        )
         if not self.data_config.valid_shar_dirs:
             return train_iterator, None, None
         valid_loader = self.build_valid_loader(data_parallel_rank, data_parallel_size)
