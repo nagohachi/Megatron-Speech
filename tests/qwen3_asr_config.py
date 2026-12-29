@@ -1,63 +1,44 @@
+import sys
+from unittest.mock import patch
+
 import torch
-from megatron.core.transformer import TransformerConfig
-from megatron.training.models.gpt import GPTModelConfig
+from megatron.training.argument_utils import gpt_config_from_args
+from megatron.training.arguments import parse_args, validate_args
 from transformers import Qwen3ASRConfig
 
-from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoderConfig
-from megatron_speech.components.projectors.mlp import MLPProjectorConfig
+from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
 from megatron_speech.models.speech_llm import SpeechLLMConfig
+from megatron_speech.training.recipes import build_megatron_argv
 
 
 def build_speech_llm_config(
     hf_config: Qwen3ASRConfig, dtype: torch.dtype, tensor_parallel_size: int
 ) -> SpeechLLMConfig:
-    """Build the speech LLM config of the shape of ``hf_config``, with ``dtype`` parameters."""
-    audio_config, text_config = hf_config.audio_config, hf_config.text_config
-    transformer_config = TransformerConfig(
-        num_layers=text_config.num_hidden_layers,
-        hidden_size=text_config.hidden_size,
-        num_attention_heads=text_config.num_attention_heads,
-        num_query_groups=text_config.num_key_value_heads,
-        kv_channels=text_config.head_dim,
-        ffn_hidden_size=text_config.intermediate_size,
-        normalization="RMSNorm",
-        layernorm_epsilon=text_config.rms_norm_eps,
-        qk_layernorm=True,
-        gated_linear_unit=True,
-        activation_func=torch.nn.functional.silu,
-        add_bias_linear=False,
-        bias_activation_fusion=False,
-        hidden_dropout=0.0,
-        attention_dropout=0.0,
-        tensor_model_parallel_size=tensor_parallel_size,
-        bf16=dtype == torch.bfloat16,
-        params_dtype=dtype,
-    )
-    return SpeechLLMConfig(
-        llm_config=GPTModelConfig(
-            transformer=transformer_config,
-            vocab_size=text_config.vocab_size,
-            seq_length=text_config.max_position_embeddings,
-            share_embeddings_and_output_weights=hf_config.tie_word_embeddings,
-            position_embedding_type="rope",
-            rotary_base=text_config.rope_parameters["rope_theta"],
-        ),
-        encoder_config=Qwen3ASREncoderConfig(
-            num_mel_bins=audio_config.num_mel_bins,
-            d_model=audio_config.d_model,
-            encoder_layers=audio_config.encoder_layers,
-            encoder_attention_heads=audio_config.encoder_attention_heads,
-            encoder_ffn_dim=audio_config.encoder_ffn_dim,
-            downsample_hidden_size=audio_config.downsample_hidden_size,
-            n_window=audio_config.n_window,
-            n_window_infer=audio_config.n_window_infer,
-            activation_function=audio_config.activation_function,
-        ),
-        projector_config=MLPProjectorConfig(
-            input_size=audio_config.d_model,
-            output_size=audio_config.output_dim,
-            hidden_size=audio_config.d_model,
-            activation=audio_config.activation_function,
-        ),
-        audio_token_id=hf_config.audio_token_id,
-    )
+    """Build the speech LLM config of the shape of ``hf_config``, with ``dtype`` parameters.
+
+    The LLM is built from the Megatron arguments of ``Qwen3ASRConfigReader``, parsed by
+    Megatron, as in training; dropout is off so that the outputs match Hugging Face's.
+    """
+    reader = Qwen3ASRConfigReader(hf_config)
+    megatron_args = {
+        **reader.build_megatron_args(),
+        "tensor-model-parallel-size": tensor_parallel_size,
+        "bf16": dtype == torch.bfloat16,
+        "hidden-dropout": 0.0,
+        "attention-dropout": 0.0,
+        "micro-batch-size": 1,
+        "seq-length": hf_config.text_config.max_position_embeddings,
+        # The limits of test_qwen3_asr_model were measured without Megatron's fused kernels.
+        # With them, one encoder layer norm's bf16 gradient error is 4.8 times Hugging Face's.
+        "no-masked-softmax-fusion": True,
+        "no-bias-dropout-fusion": True,
+        "no-rope-fusion": True,
+        "no-bias-swiglu-fusion": True,
+        "no-persist-layer-norm": True,
+    }
+    with patch.object(sys, "argv", [sys.argv[0], *build_megatron_argv(megatron_args)]):
+        args = parse_args()
+    validate_args(args)
+    # Without padding, the embeddings take Hugging Face's weights one to one.
+    args.padded_vocab_size = args.vocab_size
+    return SpeechLLMConfig.build(gpt_config_from_args(args), reader.build_model_section())

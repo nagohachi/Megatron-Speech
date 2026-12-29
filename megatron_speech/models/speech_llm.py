@@ -15,6 +15,7 @@ from megatron_speech.components.registry import (
     ProjectorConfig,
 )
 from megatron_speech.models.language_model import SpeechLanguageModel
+from megatron_speech.training.config import ConfigDict
 
 # Names of the audio modality and of its encoder inside MimoModel. Parameter names, and so
 # checkpoints, contain them: modality_submodules.audio.encoders.encoder.*.
@@ -33,6 +34,31 @@ class SpeechLLMConfig:
     encoder_config: EncoderConfig
     projector_config: ProjectorConfig
     audio_token_id: int
+
+    @classmethod
+    def build(cls, llm_config: GPTModelConfig, model_section: ConfigDict) -> "SpeechLLMConfig":
+        """Build the config of the LLM of ``llm_config`` and the components of ``model_section``.
+
+        Parameters
+        ----------
+        llm_config
+            The LLM, as Megatron builds it from its arguments.
+        model_section
+            ``model`` of the run config: the sections of the encoder and the projector, each
+            with its ``type``, and ``audio_token_id``.
+        """
+        for key in ("encoder", "projector"):
+            if not isinstance(model_section.get(key), dict):
+                raise ValueError(f"model.{key} must be a mapping, got {model_section.get(key)!r}")
+        audio_token_id = model_section.get("audio_token_id")
+        if isinstance(audio_token_id, bool) or not isinstance(audio_token_id, int):
+            raise ValueError(f"model.audio_token_id must be an int, got {audio_token_id!r}")
+        return cls(
+            llm_config=llm_config,
+            encoder_config=ENCODERS.build_config(model_section["encoder"]),
+            projector_config=PROJECTORS.build_config(model_section["projector"]),
+            audio_token_id=audio_token_id,
+        )
 
 
 def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollection) -> MimoModel:

@@ -31,6 +31,28 @@ type ForwardStep = Callable[..., tuple[torch.Tensor, LossFunc]]
 type DatasetsProvider = Callable[..., tuple[Dataset | None, Dataset | None, Dataset | None]]
 
 
+def build_megatron_argv(megatron_args: ConfigDict) -> list[str]:
+    """Build the command-line tokens of Megatron from ``megatron_args``, a ``megatron`` section.
+
+    Keys may use ``-`` or ``_``. ``True`` is a bare flag; ``False`` and ``None`` drop the flag
+    (write the explicit ``no-...`` flag to turn a default-on option off); lists become
+    space-separated values.
+    """
+    argv: list[str] = []
+    for key, value in megatron_args.items():
+        flag = "--" + key.replace("_", "-")
+        if value is None or value is False:
+            continue
+        if value is True:
+            argv.append(flag)
+        elif isinstance(value, (list, tuple)):
+            argv.append(flag)
+            argv.extend(str(v) for v in value)
+        else:
+            argv.extend([flag, str(value)])
+    return argv
+
+
 class PretrainKwargs(TypedDict, total=False):
     """Optional keyword arguments of ``megatron.training.pretrain`` that recipes set."""
 
@@ -75,28 +97,10 @@ class Recipe:
 
     # -- driver ------------------------------------------------------------------------------
     def run(self) -> None:
-        """Parse Megatron's args, build the pretrain config and run Megatron's training loop.
-
-        ``build_megatron_arg_dict()`` becomes Megatron CLI tokens: keys may use ``-`` or ``_``,
-        ``True`` is a bare flag, ``False`` and ``None`` drop the flag (write the explicit
-        ``no-...`` flag to turn a default-on option off), and lists become space-separated values.
-        """
-        argv: list[str] = []
-        for key, value in self.build_megatron_arg_dict().items():
-            flag = "--" + key.replace("_", "-")
-            if value is None or value is False:
-                continue
-            if value is True:
-                argv.append(flag)
-            elif isinstance(value, (list, tuple)):
-                argv.append(flag)
-                argv.extend(str(v) for v in value)
-            else:
-                argv.extend([flag, str(value)])
-
+        """Parse Megatron's args, build the pretrain config and run Megatron's training loop."""
         # parse_and_validate_args reads sys.argv and registers the result for get_args().
         saved_argv = sys.argv
-        sys.argv = [saved_argv[0], *argv]
+        sys.argv = [saved_argv[0], *build_megatron_argv(self.build_megatron_arg_dict())]
         try:
             args = parse_and_validate_args(extra_args_provider=self.get_extra_args_provider())
         finally:
