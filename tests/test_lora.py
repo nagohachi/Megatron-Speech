@@ -211,7 +211,7 @@ def calc_loss(output: torch.Tensor) -> torch.Tensor:
 
 
 @pytest.fixture(name="model_outputs")
-def run_lora_layer(
+def calc_lora_layer_outputs(
     lora_layer: TransformerLayer,
     layer_input: torch.Tensor,
     full_adapters: dict[str, FullAdapter],
