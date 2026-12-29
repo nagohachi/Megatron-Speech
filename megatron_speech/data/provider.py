@@ -59,7 +59,9 @@ class AudioTextDataConfig:
             missing_keys = [
                 field.name
                 for field in config_fields
-                if field.default is MISSING and field.name not in section
+                if field.default is MISSING
+                and field.default_factory is MISSING
+                and field.name not in section
             ]
             if missing_keys:
                 raise ValueError(f"{name} needs the settings {missing_keys}")
