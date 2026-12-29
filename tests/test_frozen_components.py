@@ -136,9 +136,8 @@ def test_frozen_parameters_take_no_gradient(
 ) -> None:
     """Check that only the parameters of the frozen components lack a gradient buffer."""
     for name, param in frozen_model.module.named_parameters():
-        frozen = is_in_frozen_component(name, frozen_components)
-        assert param.requires_grad != frozen, name
-        assert hasattr(param, "main_grad") != frozen, name
+        assert param.requires_grad != is_in_frozen_component(name, frozen_components), name
+        assert hasattr(param, "main_grad") == param.requires_grad, name
 
 
 def test_trainable_gradients_match_full_training(
