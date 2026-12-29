@@ -25,6 +25,9 @@ class HFConfigReader(ABC):
     def build_megatron_args(self) -> ConfigDict:
         """Build the Megatron arguments that give the LLM the shape of the released one.
 
-        The keys are Megatron's command-line flags without ``--``, as under ``megatron`` in the
-        run config.
+        Returns
+        -------
+        ConfigDict
+            Megatron's flags without ``--`` and their values, as under ``megatron`` in the run
+            config.
         """
