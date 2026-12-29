@@ -275,7 +275,8 @@ def apply_lora(module: torch.nn.Module, lora_config: LoRAConfig) -> int:
     Raises
     ------
     ValueError
-        When ``module`` already has LoRA, or has no layer of ``lora_config.target_modules``.
+        When ``module`` already has LoRA, has no layer of ``lora_config.target_modules``, or
+        has one that is not a Transformer Engine layer. ``module`` is then left unchanged.
     """
     if any(isinstance(submodule, LoRALinear) for submodule in module.modules()):
         raise ValueError("the module already has LoRA layers; apply_lora adapts a module once")
@@ -286,11 +287,14 @@ def apply_lora(module: torch.nn.Module, lora_config: LoRAConfig) -> int:
     ]
     if not target_names:
         raise ValueError(f"the module has no layer of target_modules={lora_config.target_modules}")
+    # The new layers are built before the module changes, so that a layer that LoRA cannot adapt
+    # leaves the module as it was.
+    lora_layers = {
+        name: LoRALinear(module.get_submodule(name), name.rpartition(".")[2], lora_config)
+        for name in target_names
+    }
     module.requires_grad_(False)
-    for name in target_names:
+    for name, lora_layer in lora_layers.items():
         parent_name, _, child_name = name.rpartition(".")
-        parent = module.get_submodule(parent_name)
-        setattr(
-            parent, child_name, LoRALinear(getattr(parent, child_name), child_name, lora_config)
-        )
+        setattr(module.get_submodule(parent_name), child_name, lora_layer)
     return len(target_names)

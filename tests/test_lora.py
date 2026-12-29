@@ -523,6 +523,19 @@ def test_rejects_second_application(new_lora_layer: TransformerLayer) -> None:
         apply_lora(new_lora_layer, LORA_CONFIG)
 
 
+@WITH_LAYER_KINDS
+def test_rejects_module_with_target_other_than_transformer_engine(
+    plain_layer: TransformerLayer,
+) -> None:
+    """Check that a target layer that is not one of Megatron's TE layers raises ValueError and
+    leaves the module as it was."""
+    module = torch.nn.ModuleDict({"layer": plain_layer, "linear_fc1": torch.nn.Linear(4, 4)})
+    with pytest.raises(ValueError, match="LoRA cannot adapt linear_fc1, a Linear"):
+        apply_lora(module, LORA_CONFIG)
+    assert not any(isinstance(submodule, LoRALinear) for submodule in module.modules())
+    assert all(param.requires_grad for param in module.parameters())
+
+
 def test_rejects_layer_other_than_transformer_engine() -> None:
     """Check that LoRA refuses a linear layer that is not one of Megatron's TE layers."""
     with pytest.raises(ValueError, match="LoRA cannot adapt linear_fc1, a Linear"):
