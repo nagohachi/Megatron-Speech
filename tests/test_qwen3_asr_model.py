@@ -67,7 +67,8 @@ class ModelOutputs:
 class ReferenceOutputs:
     """Outputs of Hugging Face's Qwen3-ASR in fp32, and in bf16 with SDPA and with eager attention.
 
-    The two bf16 outputs differ as much as two correct bf16 implementations do.
+    The bf16 encoder gradients of the two attentions differ from fp32 by errors whose ratio reaches
+    57 for some inputs, so a bf16 error is divided by the larger of the two, not by one of them.
     """
 
     fp32: ModelOutputs
