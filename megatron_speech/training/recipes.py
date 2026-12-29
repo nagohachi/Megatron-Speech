@@ -286,14 +286,14 @@ class SpeechLLMRecipe(Recipe):
 
     def build_model_config(self, args: Namespace) -> ModelConfig:
         """Build the speech LLM config, with the hook that loads the checkpoint's weights."""
-        config = SpeechLLMConfig.build(gpt_config_from_args(args), self.model_section)
-        config.pre_wrap_hooks.append(
+        model_config = SpeechLLMConfig.build(gpt_config_from_args(args), self.model_section)
+        model_config.pre_wrap_hooks.append(
             partial(
                 MappingBridge(self.config_reader.build_mappings()).load_weights_hf_to_megatron,
                 PreTrainedCausalLM.from_pretrained(self.hf_checkpoint),
             )
         )
-        return config
+        return model_config
 
     def build_log_mel_config(self) -> Qwen3ASRLogMelConfig:
         """Build the log-mel settings from the feature extractor of the checkpoint."""
