@@ -1,6 +1,7 @@
 import re
 from copy import deepcopy
-from itertools import islice
+from dataclasses import replace
+from itertools import combinations, islice
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,7 @@ import pytest
 import torch
 from lhotse import CutSet
 from lhotse.utils import compute_num_samples
+from megatron.training.state import TrainState
 
 from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
 from megatron_speech.data.packing import AudioTextExample, PackedAudioTextBatch
@@ -119,7 +121,7 @@ def build_train_batches_of_ranks(
     return [
         [
             deepcopy(batch)
-            for batch in islice(provider.build_train_loader(rank, 2), NUM_TRAIN_BATCHES)
+            for batch in islice(provider.build_train_loader(rank, 2, 0), NUM_TRAIN_BATCHES)
         ]
         for rank in range(2)
     ]
@@ -165,9 +167,33 @@ def test_train_loaders_of_one_rank_give_same_batches(
     provider: AudioTextDatasetsProvider,
 ) -> None:
     """Check that another train loader of rank 0, as on another tensor parallel rank, agrees."""
-    batches = islice(provider.build_train_loader(0, 2), NUM_TRAIN_BATCHES)
+    batches = islice(provider.build_train_loader(0, 2, 0), NUM_TRAIN_BATCHES)
     for batch, batch_of_rank0 in zip(batches, train_batches_of_ranks[0], strict=True):
         assert torch.equal(batch.input_ids, batch_of_rank0.input_ids)
+
+
+def test_every_resumed_training_reads_in_new_order(tmp_path: Path) -> None:
+    """Check that no worker of any rank repeats an order, also after a second resume.
+
+    lhotse adds 100 for each worker and 100000 for each rank to the seed, hence the numbers of
+    consumed rows. Without the shuffle of the sampler, the micro-batches depend only on the order
+    of the shards. There are 28 shards, as few shards take the same order by chance.
+    """
+    num_workers = 2
+    shar_dir = write_noise_shar(tmp_path, [8000 + 97 * i for i in range(280)], SAMPLING_RATE)
+    data_config = AudioTextDataConfig(
+        [shar_dir], replace(TOKEN_BUCKETING_CONFIG, shuffle=False), num_workers=num_workers
+    )
+    provider = AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
+    orders = []
+    for num_consumed_rows in [0, 1, 100, 200, 100000]:
+        for rank in range(2):
+            loader = provider.build_train_loader(rank, 2, num_consumed_rows)
+            # The loader takes the micro-batches from its workers in turn.
+            batches = [batch.input_ids.tolist() for batch in islice(loader, 3 * num_workers)]
+            orders += [batches[worker::num_workers] for worker in range(num_workers)]
+    for order, other_order in combinations(orders, 2):
+        assert order != other_order
 
 
 def test_valid_ranks_take_every_utterance_once(
@@ -238,17 +264,37 @@ def test_loader_rejects_directories_without_shards(tmp_path: Path) -> None:
     data_config = AudioTextDataConfig([tmp_path], TOKEN_BUCKETING_CONFIG)
     provider = AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
     with pytest.raises(ValueError, match=re.escape(str(tmp_path))):
-        provider.build_train_loader(0, 1)
+        provider.build_train_loader(0, 1, 0)
 
 
 @pytest.mark.gpu
 def test_tensor_parallel_ranks_get_same_batches(
-    tensor_parallel_size: int, provider: AudioTextDatasetsProvider
+    tensor_parallel_size: int,
+    provider: AudioTextDatasetsProvider,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Check that the ranks of one data parallel group get the same train and valid batches."""
+    monkeypatch.setattr("megatron_speech.data.provider.get_train_state", TrainState)
     train_iterator, valid_iterator, _ = provider((0, 0, 0))
     batches = [*islice(train_iterator, 3), *islice(valid_iterator, 3)]
     input_ids = [batch.input_ids.tolist() for batch in batches]
     input_ids_of_ranks = [None] * tensor_parallel_size
     torch.distributed.all_gather_object(input_ids_of_ranks, input_ids)
     assert all(rank_input_ids == input_ids for rank_input_ids in input_ids_of_ranks)
+
+
+@pytest.mark.gpu
+def test_provider_resumes_from_train_state(
+    tensor_parallel_size: int,
+    provider: AudioTextDatasetsProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check that the train order follows the consumed rows of Megatron's train state."""
+    monkeypatch.setattr(
+        "megatron_speech.data.provider.get_train_state",
+        lambda: TrainState(consumed_train_samples=8),
+    )
+    train_iterator, _, _ = provider((0, 0, 0))
+    resumed_loader = provider.build_train_loader(0, 1, 8)
+    for batch, resumed_batch in zip(islice(train_iterator, 3), resumed_loader, strict=False):
+        assert torch.equal(batch.input_ids, resumed_batch.input_ids)

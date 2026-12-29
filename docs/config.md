@@ -48,6 +48,7 @@ megatron:
 - `force_language`（既定 `false`）を `true` にすると、言語の指定を prompt に入れ、モデルは書き起こしだけを学習する。`false` では、言語名も学習の対象になる。
 - `token_bucketing_config`（必須）には、micro-batch の作り方を書く。発話は token 数の近いものどうしを集め、`max_tokens_per_batch` 個以下の token の 1 行に詰める。`max_tokens_per_example` より長い発話は使わない。`buffer_size`（既定 20000）は、行を作るために worker ごとに音声と一緒にメモリに置く発話の数で、最初の行はこの数の発話を読んでからできる。ほかの設定は `TokenBucketingConfig`（`megatron_speech/data/sampling.py`）にある。
 - `num_workers`（既定 1）は、rank ごとの、データを読む process の数である。
+- 学習データを読む順は、`token_bucketing_config.seed` と、それまでに学習した行の数で決まる。checkpoint から再開すると、止めずに学習した場合とは別の順で、全データを読み直す。
 
 ### megatron
 
