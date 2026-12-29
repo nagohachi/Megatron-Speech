@@ -1,0 +1,469 @@
+import logging
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import torch
+from megatron.bridge.models.conversion.param_mapping import merge_qkv_weights
+from megatron.core import dist_checkpointing, parallel_state
+from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_with_transformer_engine_spec
+from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
+from megatron.core.transformer import TransformerConfig
+from megatron.core.transformer.enums import AttnMaskType
+from megatron.core.transformer.spec_utils import build_module
+from megatron.core.transformer.transformer_layer import TransformerLayer
+
+from megatron_speech.peft.lora import LORA_TARGET_MODULES, LoRAConfig, LoRALinear, apply_lora
+from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
+
+pytestmark = pytest.mark.gpu
+logger = logging.getLogger(__name__)
+
+LORA_CONFIG = LoRAConfig(r=4, lora_alpha=8.0)
+SEQUENCE_LENGTH = 8
+BATCH_SIZE = 2
+# Transformer layers of the two kinds that LoRA adapts in the speech LLM: the LLM's, with
+# RMSNorm, grouped query attention and a gated MLP without biases, and the encoder's, with
+# LayerNorm, bidirectional attention and an MLP with biases.
+WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", ["llm", "encoder"])
+WITH_SEQUENCE_PARALLEL = pytest.mark.parametrize(
+    "sequence_parallel", [False, True], ids=["no-sp", "sp"]
+)
+
+
+@dataclass
+class FullAdapter:
+    """A and B of each projection of a linear layer, over all its features, as Hugging Face
+    PEFT holds them: ``lora_a[i]`` is ``[r, num_input_features]`` and ``lora_b[i]`` is
+    ``[num_output_features, r]``."""
+
+    lora_a: list[torch.Tensor]
+    lora_b: list[torch.Tensor]
+
+
+@dataclass
+class LayerOutputs:
+    """Output of a transformer layer, the gradient of its input, and the gradients of A and B of
+    each adapted linear layer on this rank, keyed by ``"<layer name>.lora_a"`` and
+    ``"<layer name>.lora_b.<i>"``."""
+
+    output: torch.Tensor
+    input_gradient: torch.Tensor
+    adapter_gradients: dict[str, torch.Tensor]
+
+
+def build_transformer_config(
+    layer_kind: str, dtype: torch.dtype, tensor_parallel_size: int, sequence_parallel: bool
+) -> TransformerConfig:
+    """Build the config of a small transformer layer of ``layer_kind``."""
+    if layer_kind == "llm":
+        kind_settings = {
+            "num_query_groups": 2,
+            "normalization": "RMSNorm",
+            "gated_linear_unit": True,
+            "activation_func": torch.nn.functional.silu,
+            "add_bias_linear": False,
+        }
+    else:
+        kind_settings = {"normalization": "LayerNorm", "add_bias_linear": True}
+    return TransformerConfig(
+        num_layers=1,
+        hidden_size=64,
+        num_attention_heads=4,
+        ffn_hidden_size=96,
+        kv_channels=16,
+        tensor_model_parallel_size=tensor_parallel_size,
+        sequence_parallel=sequence_parallel,
+        params_dtype=dtype,
+        bf16=dtype == torch.bfloat16,
+        hidden_dropout=0.0,
+        attention_dropout=0.0,
+        **kind_settings,
+    )
+
+
+def build_layer(config: TransformerConfig, layer_kind: str) -> TransformerLayer:
+    """Build a transformer layer with Megatron's Transformer Engine spec and random weights."""
+    torch.manual_seed(0)
+    model_parallel_cuda_manual_seed(0)
+    layer_spec = get_gpt_layer_with_transformer_engine_spec()
+    if layer_kind == "encoder":
+        layer_spec.submodules.self_attention.params["attn_mask_type"] = AttnMaskType.no_mask
+    return build_module(layer_spec, config=config, layer_number=1).cuda()
+
+
+@pytest.fixture(name="transformer_configs")
+def build_transformer_configs(
+    layer_kind: str, dtype: torch.dtype, tensor_parallel_size: int, sequence_parallel: bool
+) -> tuple[TransformerConfig, TransformerConfig]:
+    """Build the configs of the layer under test, in ``dtype``, and of its fp32 reference."""
+    if sequence_parallel and tensor_parallel_size == 1:
+        pytest.skip("sequence parallelism needs more than one tensor parallel rank")
+    return (
+        build_transformer_config(layer_kind, dtype, tensor_parallel_size, sequence_parallel),
+        build_transformer_config(
+            layer_kind, torch.float32, tensor_parallel_size, sequence_parallel
+        ),
+    )
+
+
+@pytest.fixture(name="reference_layer")
+def build_reference_layer(
+    transformer_configs: tuple[TransformerConfig, TransformerConfig], layer_kind: str
+) -> TransformerLayer:
+    """Build the fp32 layer without LoRA that the reference runs."""
+    return build_layer(transformer_configs[1], layer_kind)
+
+
+@pytest.fixture(name="full_adapters")
+def build_full_adapters(
+    transformer_configs: tuple[TransformerConfig, TransformerConfig], dtype: torch.dtype
+) -> dict[str, FullAdapter]:
+    """Build random A and B of every adapted linear layer, the same on every rank.
+
+    B is not 0, as LoRA initializes it, so that the update shows in the outputs. The values are
+    rounded to ``dtype``, so that the layer under test and the reference hold the same ones.
+    """
+    config = transformer_configs[1]
+    hidden_size = config.hidden_size
+    num_query_groups = config.num_query_groups or config.num_attention_heads
+    q_size = config.num_attention_heads * config.kv_channels
+    kv_size = num_query_groups * config.kv_channels
+    fc1_output_sizes = [config.ffn_hidden_size] * (2 if config.gated_linear_unit else 1)
+    projection_shapes = {
+        "self_attention.linear_qkv": [
+            (q_size, hidden_size),
+            (kv_size, hidden_size),
+            (kv_size, hidden_size),
+        ],
+        "self_attention.linear_proj": [(hidden_size, q_size)],
+        "mlp.linear_fc1": [(size, hidden_size) for size in fc1_output_sizes],
+        "mlp.linear_fc2": [(hidden_size, config.ffn_hidden_size)],
+    }
+    generator = torch.Generator().manual_seed(2)
+
+    def build_random(shape: tuple[int, int]) -> torch.Tensor:
+        """Build a random matrix of ``shape``, rounded to ``dtype``, in fp32 on the GPU."""
+        return (0.1 * torch.randn(shape, generator=generator)).to(dtype).float().cuda()
+
+    return {
+        name: FullAdapter(
+            lora_a=[build_random((LORA_CONFIG.r, num_inputs)) for _, num_inputs in shapes],
+            lora_b=[build_random((num_outputs, LORA_CONFIG.r)) for num_outputs, _ in shapes],
+        )
+        for name, shapes in projection_shapes.items()
+    }
+
+
+@pytest.fixture(name="lora_layer")
+def build_lora_layer(
+    transformer_configs: tuple[TransformerConfig, TransformerConfig],
+    layer_kind: str,
+    reference_layer: TransformerLayer,
+    full_adapters: dict[str, FullAdapter],
+    tensor_parallel_size: int,
+) -> TransformerLayer:
+    """Build the layer with the reference's weights, LoRA, and this rank's part of the adapters."""
+    layer = build_layer(transformer_configs[0], layer_kind)
+    reference_weights = reference_layer.state_dict()
+    with torch.no_grad():
+        for name, value in layer.state_dict().items():
+            if isinstance(value, torch.Tensor) and name in reference_weights:
+                value.copy_(reference_weights[name])
+    apply_lora(layer, LORA_CONFIG)
+    tp_rank = parallel_state.get_tensor_model_parallel_rank()
+    with torch.no_grad():
+        for name, full_adapter in full_adapters.items():
+            lora_linear = layer.get_submodule(name)
+            if lora_linear.parallel_mode == "column":
+                lora_linear.lora_a.copy_(torch.cat(full_adapter.lora_a))
+                for lora_b, full_lora_b in zip(
+                    lora_linear.lora_b, full_adapter.lora_b, strict=True
+                ):
+                    lora_b.copy_(full_lora_b.chunk(tensor_parallel_size)[tp_rank])
+            else:
+                lora_linear.lora_a.copy_(
+                    full_adapter.lora_a[0].chunk(tensor_parallel_size, dim=1)[tp_rank]
+                )
+                lora_linear.lora_b[0].copy_(full_adapter.lora_b[0])
+    return layer
+
+
+@pytest.fixture(name="layer_input")
+def build_layer_input(
+    transformer_configs: tuple[TransformerConfig, TransformerConfig], tensor_parallel_size: int
+) -> torch.Tensor:
+    """Build the fp32 ``[sequence, batch, hidden]`` input, split over TP with sequence
+    parallelism."""
+    config = transformer_configs[1]
+    generator = torch.Generator().manual_seed(3)
+    full_input = torch.randn(SEQUENCE_LENGTH, BATCH_SIZE, config.hidden_size, generator=generator)
+    if config.sequence_parallel:
+        tp_rank = parallel_state.get_tensor_model_parallel_rank()
+        full_input = full_input.chunk(tensor_parallel_size)[tp_rank]
+    return full_input.cuda()
+
+
+def calc_loss(output: torch.Tensor) -> torch.Tensor:
+    """Weigh each output element with a fixed random weight and sum them."""
+    generator = torch.Generator().manual_seed(4)
+    weights = torch.randn(output.shape, generator=generator).cuda()
+    return (output.float() * weights).sum()
+
+
+@pytest.fixture(name="model_outputs")
+def run_lora_layer(
+    lora_layer: TransformerLayer,
+    layer_input: torch.Tensor,
+    full_adapters: dict[str, FullAdapter],
+    dtype: torch.dtype,
+) -> LayerOutputs:
+    """Run the layer under test and backpropagate, summing gradients as finalize_model_grads.
+
+    With sequence parallelism, Megatron sums the gradients of the parameters that every rank
+    holds whole over TP.
+    """
+    layer_input = layer_input.detach().to(dtype).requires_grad_()
+    output, _ = lora_layer(layer_input, attention_mask=None)
+    calc_loss(output).backward()
+    adapter_gradients = {}
+    for name in full_adapters:
+        for param_name, param in lora_layer.get_submodule(name).named_parameters():
+            if param_name.startswith("lora_"):
+                gradient = param.grad.float()
+                if getattr(param, "sequence_parallel", False):
+                    torch.distributed.all_reduce(
+                        gradient, group=parallel_state.get_tensor_model_parallel_group()
+                    )
+                adapter_gradients[f"{name}.{param_name}"] = gradient
+    return LayerOutputs(output.detach().float(), layer_input.grad.float(), adapter_gradients)
+
+
+@pytest.fixture(name="reference_outputs")
+def run_reference_layer(
+    reference_layer: TransformerLayer,
+    layer_input: torch.Tensor,
+    full_adapters: dict[str, FullAdapter],
+    tensor_parallel_size: int,
+) -> LayerOutputs:
+    """Run the fp32 layer whose weights hold ``lora_alpha / r * B_i A_i`` of every projection.
+
+    The updates of the projections are placed into Megatron's fused weights as Megatron-Bridge
+    places Hugging Face's weights, and their gradients are summed over TP and cut to this rank's.
+    """
+    config = reference_layer.config
+    tp_rank = parallel_state.get_tensor_model_parallel_rank()
+    scale = LORA_CONFIG.lora_alpha / LORA_CONFIG.r
+    leaves = {
+        name: FullAdapter(
+            [lora_a.clone().requires_grad_() for lora_a in adapter.lora_a],
+            [lora_b.clone().requires_grad_() for lora_b in adapter.lora_b],
+        )
+        for name, adapter in full_adapters.items()
+    }
+    weights = {}
+    for name, adapter in leaves.items():
+        updates = [
+            scale * lora_b @ lora_a
+            for lora_a, lora_b in zip(adapter.lora_a, adapter.lora_b, strict=True)
+        ]
+        layer_name = name.rpartition(".")[2]
+        if layer_name == "linear_qkv":
+            update = merge_qkv_weights(config, *updates).chunk(tensor_parallel_size)[tp_rank]
+        elif layer_name in ("linear_proj", "linear_fc2"):
+            update = updates[0].chunk(tensor_parallel_size, dim=1)[tp_rank]
+        else:  # a gated linear_fc1 holds this rank's part of gate, then of up
+            update = torch.cat([part.chunk(tensor_parallel_size)[tp_rank] for part in updates])
+        weights[f"{name}.weight"] = reference_layer.get_parameter(f"{name}.weight") + update
+    layer_input = layer_input.detach().clone().requires_grad_()
+    output, _ = torch.func.functional_call(
+        reference_layer, weights, (layer_input,), {"attention_mask": None}
+    )
+    calc_loss(output).backward()
+    adapter_gradients = {}
+    for name, adapter in leaves.items():
+        gradients = {
+            "lora_a": [lora_a.grad for lora_a in adapter.lora_a],
+            "lora_b": [lora_b.grad for lora_b in adapter.lora_b],
+        }
+        # Each rank's gradient comes from its part of the weights, and with sequence parallelism
+        # from its part of the sequence.
+        for gradient in gradients["lora_a"] + gradients["lora_b"]:
+            torch.distributed.all_reduce(
+                gradient, group=parallel_state.get_tensor_model_parallel_group()
+            )
+        if name.rpartition(".")[2] not in ("linear_proj", "linear_fc2"):
+            adapter_gradients[f"{name}.lora_a"] = torch.cat(gradients["lora_a"])
+            for index, gradient in enumerate(gradients["lora_b"]):
+                adapter_gradients[f"{name}.lora_b.{index}"] = gradient.chunk(tensor_parallel_size)[
+                    tp_rank
+                ]
+        else:
+            adapter_gradients[f"{name}.lora_a"] = gradients["lora_a"][0].chunk(
+                tensor_parallel_size, dim=1
+            )[tp_rank]
+            adapter_gradients[f"{name}.lora_b.0"] = gradients["lora_b"][0]
+    return LayerOutputs(output.detach(), layer_input.grad, adapter_gradients)
+
+
+@WITH_DTYPES
+@WITH_LAYER_KINDS
+@WITH_SEQUENCE_PARALLEL
+def test_outputs_match_merged_weights(
+    model_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
+) -> None:
+    """Check that LoRA gives the output of the layer with the updates merged into its weights."""
+    error = calc_relative_error(model_outputs.output, reference_outputs.output)
+    logger.info("%s: output relative error %.2e", dtype, error)
+    assert error < TOLERANCES[dtype]
+
+
+@WITH_DTYPES
+@WITH_LAYER_KINDS
+@WITH_SEQUENCE_PARALLEL
+def test_input_gradients_match_merged_weights(
+    model_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
+) -> None:
+    """Check that LoRA gives the input gradient of the layer with the updates merged."""
+    error = calc_relative_error(model_outputs.input_gradient, reference_outputs.input_gradient)
+    logger.info("%s: input gradient relative error %.2e", dtype, error)
+    assert error < TOLERANCES[dtype]
+
+
+@WITH_DTYPES
+@WITH_LAYER_KINDS
+@WITH_SEQUENCE_PARALLEL
+def test_adapter_gradients_match_merged_weights(
+    model_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
+) -> None:
+    """Check that A and B get the gradients of the updates merged into the weights."""
+    errors = {
+        name: calc_relative_error(gradient, reference_outputs.adapter_gradients[name])
+        for name, gradient in model_outputs.adapter_gradients.items()
+    }
+    assert errors.keys() == reference_outputs.adapter_gradients.keys()
+    largest_error_name = max(errors, key=errors.get)
+    logger.info(
+        "%s: adapter gradient error max %.2e (%s)",
+        dtype,
+        errors[largest_error_name],
+        largest_error_name,
+    )
+    assert errors[largest_error_name] < TOLERANCES[dtype], errors
+
+
+@pytest.fixture(name="new_lora_layer")
+def build_new_lora_layer(layer_kind: str, tensor_parallel_size: int) -> TransformerLayer:
+    """Build an fp32 layer and apply LoRA to it as training does."""
+    layer = build_layer(
+        build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
+        layer_kind,
+    )
+    assert apply_lora(layer, LORA_CONFIG) == len(LORA_TARGET_MODULES)
+    return layer
+
+
+@WITH_LAYER_KINDS
+def test_new_adapters_give_base_output(
+    new_lora_layer: TransformerLayer, layer_kind: str, tensor_parallel_size: int
+) -> None:
+    """Check that the layer gives the output of the layer without LoRA until B is trained."""
+    layer = build_layer(
+        build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
+        layer_kind,
+    )
+    generator = torch.Generator().manual_seed(3)
+    layer_input = torch.randn(SEQUENCE_LENGTH, BATCH_SIZE, 64, generator=generator).cuda()
+    output, _ = new_lora_layer(layer_input, attention_mask=None)
+    base_output, _ = layer(layer_input, attention_mask=None)
+    assert torch.equal(output, base_output)
+
+
+@WITH_LAYER_KINDS
+def test_only_adapters_are_trained(new_lora_layer: TransformerLayer) -> None:
+    """Check that A and B are the only parameters that require gradients."""
+    for name, param in new_lora_layer.named_parameters():
+        assert param.requires_grad == (".lora_" in name), name
+
+
+@WITH_LAYER_KINDS
+def test_whole_adapter_parameters_match_over_tensor_parallel_ranks(
+    new_lora_layer: TransformerLayer, tensor_parallel_size: int
+) -> None:
+    """Check that A of a column-parallel layer and B of a row-parallel one are the same on every
+    tensor parallel rank, which each holds them whole."""
+    if tensor_parallel_size == 1:
+        pytest.skip("one rank holds every parameter")
+    for module in new_lora_layer.modules():
+        if isinstance(module, LoRALinear):
+            whole_param = module.lora_a if module.parallel_mode == "column" else module.lora_b[0]
+            gathered_params = [torch.empty_like(whole_param) for _ in range(tensor_parallel_size)]
+            torch.distributed.all_gather(
+                gathered_params,
+                whole_param.detach(),
+                group=parallel_state.get_tensor_model_parallel_group(),
+            )
+            for gathered_param in gathered_params:
+                assert torch.equal(gathered_param, whole_param)
+
+
+@WITH_LAYER_KINDS
+def test_checkpoint_restores_adapters(
+    new_lora_layer: TransformerLayer, layer_kind: str, tensor_parallel_size: int
+) -> None:
+    """Check that Megatron's distributed checkpoint saves A and B and loads them back."""
+    tp_rank = parallel_state.get_tensor_model_parallel_rank()
+    with torch.no_grad():
+        for name, param in new_lora_layer.named_parameters():
+            if ".lora_" in name:
+                # A split parameter differs over the ranks; a whole one is the same on each.
+                seed = 5 + (tp_rank if getattr(param, "tensor_model_parallel", False) else 0)
+                generator = torch.Generator().manual_seed(seed)
+                param.copy_(torch.randn(param.shape, generator=generator))
+    checkpoint_dirs = [tempfile.mkdtemp() if torch.distributed.get_rank() == 0 else None]
+    torch.distributed.broadcast_object_list(checkpoint_dirs)
+    checkpoint_dir = Path(checkpoint_dirs[0])
+    dist_checkpointing.save(new_lora_layer.sharded_state_dict(), checkpoint_dir)
+    loaded_layer = build_layer(
+        build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
+        layer_kind,
+    )
+    apply_lora(loaded_layer, LORA_CONFIG)
+    loaded_layer.load_state_dict(
+        dist_checkpointing.load(loaded_layer.sharded_state_dict(), checkpoint_dir)
+    )
+    saved_params = dict(new_lora_layer.named_parameters())
+    for name, param in loaded_layer.named_parameters():
+        assert torch.equal(param, saved_params[name]), name
+
+
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"r": 0, "lora_alpha": 8.0}, "r must be at least 1"),
+        (
+            {"r": 4, "lora_alpha": 8.0, "target_modules": ("linear_qkv", "q_proj")},
+            r"has \['q_proj'\]",
+        ),
+    ],
+    ids=["zero-rank", "hf-projection-name"],
+)
+def test_rejects_invalid_config(
+    settings: dict[str, int | float | tuple[str, ...]], message: str
+) -> None:
+    """Check that a rank below 1 or a target that is not Megatron's linear layer raises."""
+    with pytest.raises(ValueError, match=message):
+        LoRAConfig(**settings)
+
+
+def test_rejects_module_without_targets() -> None:
+    """Check that applying LoRA to a module without the target layers raises ValueError."""
+    with pytest.raises(ValueError, match="has no layer of target_modules"):
+        apply_lora(torch.nn.Sequential(torch.nn.Linear(4, 4)), LORA_CONFIG)
+
+
+def test_rejects_layer_other_than_transformer_engine() -> None:
+    """Check that LoRA refuses a linear layer that is not one of Megatron's TE layers."""
+    with pytest.raises(ValueError, match="LoRA cannot adapt linear_fc1, a Linear"):
+        LoRALinear(torch.nn.Linear(4, 4), "linear_fc1", LORA_CONFIG)
