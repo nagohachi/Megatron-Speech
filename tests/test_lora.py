@@ -228,7 +228,7 @@ def calc_loss(output: torch.Tensor) -> torch.Tensor:
     return (output.float() * weights).sum()
 
 
-@pytest.fixture(name="model_outputs")
+@pytest.fixture(name="lora_outputs")
 def calc_lora_layer_outputs(
     lora_layer: TransformerLayer,
     layer_input: torch.Tensor,
@@ -307,7 +307,7 @@ def run_reference_layer(
             for index, lora_b in enumerate(adapter.lora_b)
         }
 
-    leaves = {
+    trainable_adapters = {
         name: FullAdapter(
             [lora_a.clone().requires_grad_() for lora_a in adapter.lora_a],
             [lora_b.clone().requires_grad_() for lora_b in adapter.lora_b],
@@ -317,7 +317,7 @@ def run_reference_layer(
     weights = {
         f"{name}.weight": reference_layer.get_parameter(f"{name}.weight")
         + merge_updates(name, adapter)
-        for name, adapter in leaves.items()
+        for name, adapter in trainable_adapters.items()
     }
     layer_input = layer_input.detach().clone().requires_grad_()
     output, _ = torch.func.functional_call(
@@ -325,7 +325,7 @@ def run_reference_layer(
     )
     calc_loss(output).backward()
     adapter_gradients = {}
-    for name, adapter in leaves.items():
+    for name, adapter in trainable_adapters.items():
         adapter_gradients |= cut_gradients(name, adapter)
     return LayerOutputs(output.detach(), layer_input.grad, adapter_gradients)
 
@@ -334,10 +334,10 @@ def run_reference_layer(
 @WITH_LAYER_KINDS
 @WITH_SEQUENCE_PARALLEL
 def test_outputs_match_merged_weights(
-    model_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
+    lora_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
 ) -> None:
     """Check that LoRA gives the output of the layer with the updates merged into its weights."""
-    error = calc_relative_error(model_outputs.output, reference_outputs.output)
+    error = calc_relative_error(lora_outputs.output, reference_outputs.output)
     logger.info("%s: output relative error %.2e", dtype, error)
     assert error < TOLERANCES[dtype]
 
@@ -346,10 +346,10 @@ def test_outputs_match_merged_weights(
 @WITH_LAYER_KINDS
 @WITH_SEQUENCE_PARALLEL
 def test_input_gradients_match_merged_weights(
-    model_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
+    lora_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
 ) -> None:
     """Check that LoRA gives the input gradient of the layer with the updates merged."""
-    error = calc_relative_error(model_outputs.input_gradient, reference_outputs.input_gradient)
+    error = calc_relative_error(lora_outputs.input_gradient, reference_outputs.input_gradient)
     logger.info("%s: input gradient relative error %.2e", dtype, error)
     assert error < TOLERANCES[dtype]
 
@@ -358,12 +358,12 @@ def test_input_gradients_match_merged_weights(
 @WITH_LAYER_KINDS
 @WITH_SEQUENCE_PARALLEL
 def test_adapter_gradients_match_merged_weights(
-    model_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
+    lora_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
 ) -> None:
     """Check that A and B get the gradients of the updates merged into the weights."""
     errors = {
         name: calc_relative_error(gradient, reference_outputs.adapter_gradients[name])
-        for name, gradient in model_outputs.adapter_gradients.items()
+        for name, gradient in lora_outputs.adapter_gradients.items()
     }
     assert errors.keys() == reference_outputs.adapter_gradients.keys()
     largest_error_name = max(errors, key=errors.get)
