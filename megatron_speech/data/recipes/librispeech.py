@@ -2,12 +2,17 @@ from pathlib import Path
 
 from lhotse import CutSet
 from lhotse.recipes import prepare_librispeech
+from whisper_normalizer.english import EnglishTextNormalizer
 
 from megatron_speech.data.recipes.base import CorpusRecipe
 
 
 class LibriSpeechRecipe(CorpusRecipe):
     """LibriSpeech, read with lhotse's LibriSpeech recipe."""
+
+    def __init__(self) -> None:
+        """Build the normalizer of the scoring, with only the rules that Whisper has."""
+        self.scoring_normalizer = EnglishTextNormalizer(compat="whisper")
 
     def build_cuts(self, corpus_dir: Path, parts: list[str], num_jobs: int) -> dict[str, CutSet]:
         """Build one cut per utterance of each of ``parts`` of LibriSpeech, by part.
@@ -28,3 +33,11 @@ class LibriSpeechRecipe(CorpusRecipe):
     def normalize_transcript(self, transcript: str) -> str:
         """Return ``transcript`` in lowercase; the transcripts of LibriSpeech are in capitals."""
         return transcript.lower()
+
+    def normalize_for_scoring(self, transcript: str) -> str:
+        """Return ``transcript`` normalized as Whisper's evaluation normalizes English.
+
+        Case, punctuation, fillers such as ``um``, British spellings, contractions and the ways
+        to write a number are unified.
+        """
+        return self.scoring_normalizer(transcript)

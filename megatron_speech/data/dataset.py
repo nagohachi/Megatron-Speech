@@ -34,7 +34,7 @@ class AudioTextExampleBuilder(ABC):
         """Count the tokens of the example of ``num_samples`` samples and ``transcript``."""
 
 
-def _read_transcript(cut: Cut) -> str:
+def read_transcript(cut: Cut) -> str:
     """Return the transcript of ``cut``, the text of its only supervision."""
     if len(cut.supervisions) != 1:
         raise ValueError(f"cut {cut.id} has {len(cut.supervisions)} supervisions instead of one")
@@ -58,7 +58,7 @@ class AudioTextDataset(torch.utils.data.Dataset):
         sampling_rate = self.example_builder.sampling_rate
         examples = [
             self.example_builder.build(
-                cut.resample(sampling_rate).load_audio()[0], _read_transcript(cut)
+                cut.resample(sampling_rate).load_audio()[0], read_transcript(cut)
             )
             for cut in cuts
         ]
@@ -75,6 +75,6 @@ class AudioTextDataset(torch.utils.data.Dataset):
         """
         num_samples = compute_num_samples(cut.duration, self.example_builder.sampling_rate)
         return PackedAudioTextBatch.calc_segment_length(
-            self.example_builder.calc_num_tokens(num_samples, _read_transcript(cut)),
+            self.example_builder.calc_num_tokens(num_samples, read_transcript(cut)),
             self.pad_to_multiple,
         )
