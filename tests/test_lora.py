@@ -474,6 +474,13 @@ def test_rejects_module_without_targets() -> None:
         apply_lora(torch.nn.Sequential(torch.nn.Linear(4, 4)), LORA_CONFIG)
 
 
+@WITH_LAYER_KINDS
+def test_rejects_second_application(new_lora_layer: TransformerLayer) -> None:
+    """Check that applying LoRA to a module that already has it raises ValueError."""
+    with pytest.raises(ValueError, match="already has LoRA layers"):
+        apply_lora(new_lora_layer, LORA_CONFIG)
+
+
 def test_rejects_layer_other_than_transformer_engine() -> None:
     """Check that LoRA refuses a linear layer that is not one of Megatron's TE layers."""
     with pytest.raises(ValueError, match="LoRA cannot adapt linear_fc1, a Linear"):

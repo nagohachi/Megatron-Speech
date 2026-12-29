@@ -242,19 +242,32 @@ class LoRALinear(torch.nn.Module):
 def apply_lora(module: torch.nn.Module, lora_config: LoRAConfig) -> int:
     """Freeze ``module`` and replace its linear layers of ``lora_config.target_modules`` with LoRA.
 
-    Only A and B of the new layers are then trained. Return the number of layers replaced.
+    Only A and B of the new layers are then trained.
+
+    Parameters
+    ----------
+    module
+        Module whose layers are replaced in place, such as a transformer block.
+    lora_config
+        Rank, scale and target layers of the adapters.
+
+    Returns
+    -------
+    int
+        Number of layers replaced.
 
     Raises
     ------
     ValueError
-        When ``module`` has no layer of ``lora_config.target_modules``.
+        When ``module`` already has LoRA, or has no layer of ``lora_config.target_modules``.
     """
+    if any(isinstance(submodule, LoRALinear) for submodule in module.modules()):
+        raise ValueError("the module already has LoRA layers; apply_lora adapts a module once")
     module.requires_grad_(False)
     target_names = [
         name
-        for name, submodule in module.named_modules()
+        for name, _ in module.named_modules()
         if name.rpartition(".")[2] in lora_config.target_modules
-        and not isinstance(submodule, LoRALinear)
     ]
     if not target_names:
         raise ValueError(f"the module has no layer of target_modules={lora_config.target_modules}")
