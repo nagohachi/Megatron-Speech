@@ -46,6 +46,13 @@ class SpeechLLMConfig:
         model_section
             ``model`` of the run config: the sections of the encoder and the projector, each
             with its ``type``, and ``audio_token_id``.
+
+        Raises
+        ------
+        ValueError
+            When ``model.encoder`` or ``model.projector`` is not a mapping, when
+            ``model.audio_token_id`` is not an int, or when ``ENCODERS`` or ``PROJECTORS``
+            rejects a component's section.
         """
         for key in ("encoder", "projector"):
             if not isinstance(model_section.get(key), dict):
