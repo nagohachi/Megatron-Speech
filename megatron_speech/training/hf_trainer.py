@@ -50,12 +50,18 @@ class HFTrainer:
             name: param if param.dtype == torch.float32 else param.detach().float()
             for name, param in self.model.named_parameters()
         }
-        decayed_params, other_params = [], []
-        for name, param in self.main_params.items():
-            has_weight_decay = param.dim() > 1 and not name.endswith(".bias")
-            (decayed_params if has_weight_decay else other_params).append(param)
+        # As in Megatron, biases and one-dimensional weights have no weight decay.
+        undecayed_names = {
+            name
+            for name, param in self.main_params.items()
+            if param.dim() == 1 or name.endswith(".bias")
+        }
+        decayed_params = [
+            param for name, param in self.main_params.items() if name not in undecayed_names
+        ]
+        undecayed_params = [self.main_params[name] for name in sorted(undecayed_names)]
         self.optimizer = torch.optim.AdamW(
-            [{"params": decayed_params}, {"params": other_params, "wd_mult": 0.0}],
+            [{"params": decayed_params}, {"params": undecayed_params, "wd_mult": 0.0}],
             betas=(optimizer_config.adam_beta1, optimizer_config.adam_beta2),
             eps=optimizer_config.adam_eps,
         )
