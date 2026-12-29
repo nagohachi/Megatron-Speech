@@ -125,67 +125,91 @@ class LoRALinear(torch.nn.Module):
             )
             for size in output_sizes
         )
-        if self.parallel_mode == "column":
-            for lora_b in self.lora_b:
-                set_tensor_model_parallel_attributes(lora_b, True, 0, 1)
-            replicated_params = [self.lora_a]
-        else:
-            set_tensor_model_parallel_attributes(self.lora_a, True, 1, 1)
-            replicated_params = list(self.lora_b)
-        # With sequence parallelism, each rank computes the gradients of the replicated
-        # parameters from its part of the sequence, which finalize_model_grads sums over TP.
-        for param in replicated_params:
-            param.sequence_parallel = self.config.sequence_parallel
+
+        def mark_parallel_params() -> None:
+            """Mark the split parameters for Megatron, and the whole ones for sequence parallelism.
+
+            With sequence parallelism, each rank computes the gradients of the whole parameters
+            from its part of the sequence, which finalize_model_grads sums over TP.
+            """
+            if self.parallel_mode == "column":
+                for lora_b in self.lora_b:
+                    set_tensor_model_parallel_attributes(lora_b, True, 0, 1)
+                whole_params = [self.lora_a]
+            else:
+                set_tensor_model_parallel_attributes(self.lora_a, True, 1, 1)
+                whole_params = list(self.lora_b)
+            for param in whole_params:
+                param.sequence_parallel = self.config.sequence_parallel
+
+        mark_parallel_params()
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Add the low-rank update to the output of the base, which it returns with its bias.
+        """Add the low-rank update to the output of the base.
 
-        ``x`` is ``[sequence, batch, features]``, as the base takes it.
+        Parameters
+        ----------
+        x
+            ``[sequence, batch, features]``, as the base takes it: with sequence parallelism, a
+            column-parallel base takes this rank's part of the sequence, and a row-parallel base
+            this rank's part of the features.
+
+        Returns
+        -------
+        output
+            Output of the base with the update, in the base's layout.
+        bias
+            Bias that the base returns apart from its output, or None, unchanged.
         """
-        output, bias = self.base(x)
-        if isinstance(self.base, TELayerNormColumnParallelLinear):
+        group = self.base.tp_group
+
+        def normalize_input() -> torch.Tensor:
+            """Compute again the norm that a base with a fused input norm applies to ``x``."""
             weight = self.base.layer_norm_weight
             if self.config.layernorm_zero_centered_gamma:
                 weight = weight + 1
             if self.config.normalization == "RMSNorm":
-                x = torch.nn.functional.rms_norm(
+                return torch.nn.functional.rms_norm(
                     x, (x.shape[-1],), weight, self.config.layernorm_epsilon
                 )
-            else:
-                x = torch.nn.functional.layer_norm(
-                    x,
-                    (x.shape[-1],),
-                    weight,
-                    self.base.layer_norm_bias,
-                    self.config.layernorm_epsilon,
-                )
-        hidden = torch.nn.functional.linear(x, self.lora_a)
-        group = self.base.tp_group
-        sequence_parallel = self.config.sequence_parallel
-        if self.parallel_mode == "column" and sequence_parallel:
-            hidden = gather_from_sequence_parallel_region(hidden, group=group)
-        elif self.parallel_mode == "column":
-            hidden = copy_to_tensor_model_parallel_region(hidden, group=group)
-        elif sequence_parallel:
-            hidden = reduce_scatter_to_sequence_parallel_region(hidden, group=group)
-        else:
-            hidden = reduce_from_tensor_model_parallel_region(hidden, group=group)
-        projection_outputs = [
-            torch.nn.functional.linear(projection_hidden, lora_b)
-            for projection_hidden, lora_b in zip(
-                hidden.split(self.r, dim=-1), self.lora_b, strict=True
+            return torch.nn.functional.layer_norm(
+                x, (x.shape[-1],), weight, self.base.layer_norm_bias, self.config.layernorm_epsilon
             )
-        ]
-        if self.num_query_groups is not None:
+
+        def communicate(hidden: torch.Tensor) -> torch.Tensor:
+            """Bring ``A x`` of this rank to the tokens and features that B of this rank takes."""
+            if self.parallel_mode == "column" and self.config.sequence_parallel:
+                return gather_from_sequence_parallel_region(hidden, group=group)
+            if self.parallel_mode == "column":
+                return copy_to_tensor_model_parallel_region(hidden, group=group)
+            if self.config.sequence_parallel:
+                return reduce_scatter_to_sequence_parallel_region(hidden, group=group)
+            return reduce_from_tensor_model_parallel_region(hidden, group=group)
+
+        def join_projection_outputs(projection_outputs: list[torch.Tensor]) -> torch.Tensor:
+            """Join the outputs of the projections in the order of the base's output features."""
+            if self.num_query_groups is None:
+                return torch.cat(projection_outputs, dim=-1)
             # Megatron's linear_qkv holds q, k and v of one query group after another.
-            leading_shape = hidden.shape[:-1]
-            projection_outputs = [
+            leading_shape = projection_outputs[0].shape[:-1]
+            grouped_outputs = [
                 projection_output.reshape(*leading_shape, self.num_query_groups, -1)
                 for projection_output in projection_outputs
             ]
-            update = torch.cat(projection_outputs, dim=-1).reshape(*leading_shape, -1)
-        else:
-            update = torch.cat(projection_outputs, dim=-1)
+            return torch.cat(grouped_outputs, dim=-1).reshape(*leading_shape, -1)
+
+        output, bias = self.base(x)
+        if isinstance(self.base, TELayerNormColumnParallelLinear):
+            x = normalize_input()
+        hidden = communicate(torch.nn.functional.linear(x, self.lora_a))
+        update = join_projection_outputs(
+            [
+                torch.nn.functional.linear(projection_hidden, lora_b)
+                for projection_hidden, lora_b in zip(
+                    hidden.split(self.r, dim=-1), self.lora_b, strict=True
+                )
+            ]
+        )
         return output + (self.scale * update).to(output.dtype), bias
 
     def sharded_state_dict(
