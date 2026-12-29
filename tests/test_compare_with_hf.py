@@ -27,8 +27,9 @@ def build_run_config(tmp_path: Path) -> ConfigDict:
     hf_dir = save_small_hf_checkpoint(tmp_path / "hf")
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    # 0.5 s to 1.3 s of audio at 16 kHz.
-    shar_dir = write_noise_shar(data_dir, [8000 + 640 * index for index in range(20)], 16000)
+    # 0.2 s to 1.4 s of audio at 16 kHz. Below 0.5 s, Hugging Face pads the audio. The loader gives
+    # no row without audio or target tokens, since every example has both.
+    shar_dir = write_noise_shar(data_dir, [3200 + 1000 * index for index in range(20)], 16000)
     return {
         "model": {"type": "speech_llm", "hf_checkpoint": str(hf_dir)},
         "data": {
