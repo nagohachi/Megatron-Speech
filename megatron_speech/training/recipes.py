@@ -210,32 +210,42 @@ class SpeechLLMRecipe(Recipe):
             ``data.language`` is missing, or when ``AudioTextDataConfig`` rejects the other
             settings of ``data``.
         """
-        super().__init__(cfg)
-        unknown_keys = sorted(set(cfg["model"]) - self.MODEL_KEYS)
-        if unknown_keys:
-            raise ValueError(f"model of type 'speech_llm' has no settings {unknown_keys}")
-        self.hf_checkpoint = cfg["model"].get("hf_checkpoint")
-        if not isinstance(self.hf_checkpoint, str):
-            raise ValueError(
-                "model.hf_checkpoint must be the name or the path of a Hugging Face checkpoint, "
-                f"got {self.hf_checkpoint!r}"
-            )
-        hf_config = AutoConfig.from_pretrained(self.hf_checkpoint)
-        if not isinstance(hf_config, Qwen3ASRConfig):
-            raise ValueError(
-                f"model.hf_checkpoint={self.hf_checkpoint} has the model type "
-                f"{hf_config.model_type!r}; only 'qwen3_asr' is supported"
-            )
-        self.config_reader = Qwen3ASRConfigReader(hf_config)
-        hf_section = self.config_reader.build_model_section()
-        self.model_section = RunConfigLoader.merge_dicts(hf_section, cfg["model"])
-        for key in ("encoder", "projector"):
-            section = self.model_section[key]
-            if isinstance(section, dict) and section["type"] != hf_section[key]["type"]:
+
+        def load_hf_config() -> Qwen3ASRConfig:
+            """Load the config of ``model.hf_checkpoint``, if it names a Qwen3-ASR."""
+            if not isinstance(self.hf_checkpoint, str):
                 raise ValueError(
-                    f"model.{key}.type={section['type']!r} differs from the type of "
-                    f"model.hf_checkpoint, {hf_section[key]['type']!r}"
+                    "model.hf_checkpoint must be the name or the path of a Hugging Face "
+                    f"checkpoint, got {self.hf_checkpoint!r}"
                 )
+            hf_config = AutoConfig.from_pretrained(self.hf_checkpoint)
+            if not isinstance(hf_config, Qwen3ASRConfig):
+                raise ValueError(
+                    f"model.hf_checkpoint={self.hf_checkpoint} has the model type "
+                    f"{hf_config.model_type!r}; only 'qwen3_asr' is supported"
+                )
+            return hf_config
+
+        def merge_model_section() -> ConfigDict:
+            """Put the ``model`` settings of the run config on top of the checkpoint's."""
+            unknown_keys = sorted(set(cfg["model"]) - self.MODEL_KEYS)
+            if unknown_keys:
+                raise ValueError(f"model of type 'speech_llm' has no settings {unknown_keys}")
+            hf_section = self.config_reader.build_model_section()
+            model_section = RunConfigLoader.merge_dicts(hf_section, cfg["model"])
+            for key in ("encoder", "projector"):
+                section = model_section[key]
+                if isinstance(section, dict) and section["type"] != hf_section[key]["type"]:
+                    raise ValueError(
+                        f"model.{key}.type={section['type']!r} differs from the type of "
+                        f"model.hf_checkpoint, {hf_section[key]['type']!r}"
+                    )
+            return model_section
+
+        super().__init__(cfg)
+        self.hf_checkpoint = cfg["model"].get("hf_checkpoint")
+        self.config_reader = Qwen3ASRConfigReader(load_hf_config())
+        self.model_section = merge_model_section()
         data_section = dict(cfg["data"])
         self.language = data_section.pop("language", None)
         if not isinstance(self.language, str):
