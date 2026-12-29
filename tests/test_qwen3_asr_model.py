@@ -36,9 +36,10 @@ from tests.qwen3_asr_config import build_speech_llm_config
 # Limits of ``calc_errors``. Largest measured: fp32 logits 6.4e-5, gradients 1.1e-3; bf16
 # logits 2.4.
 LOGITS_LIMITS = {torch.float32: 1e-4, torch.bfloat16: 3.0}
-# Gradient limits by dtype and TP size. TP=2 gives norm weights up to 4 times the bf16 error of
-# TP=1; the largest measured bf16 errors are 2.2 with TP=1 and 4.8 with TP=2.
-GRADIENT_LIMITS = {torch.float32: {1: 2e-3, 2: 2e-3}, torch.bfloat16: {1: 3.0, 2: 6.0}}
+FP32_GRADIENT_LIMIT = 2e-3
+# bf16 gradient limits by TP size. TP=2 gives norm weights up to 4 times the bf16 error of TP=1;
+# the largest measured bf16 errors are 2.2 with TP=1 and 4.8 with TP=2.
+BF16_GRADIENT_LIMITS = {1: 3.0, 2: 6.0}
 # In module scope, both tests of a dtype share one model.
 pytestmark = [
     pytest.mark.gpu,
@@ -339,6 +340,9 @@ def test_gradients_match_hf(
         float(np.median(list(errors.values()))),
         ", ".join(f"{name} {errors[name]:.2e}" for name in largest_error_names),
     )
-    assert max(errors.values()) < GRADIENT_LIMITS[dtype][tensor_parallel_size], {
-        name: errors[name] for name in largest_error_names
-    }
+    limit = (
+        BF16_GRADIENT_LIMITS[tensor_parallel_size]
+        if dtype == torch.bfloat16
+        else FP32_GRADIENT_LIMIT
+    )
+    assert max(errors.values()) < limit, {name: errors[name] for name in largest_error_names}
