@@ -32,7 +32,7 @@ UTTERANCE_LENGTHS = [8000 + 640 * index for index in range(20)]
 def build_hf_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Save a small Qwen3-ASR with random weights and the tokenizer of the released one."""
     processor = AutoProcessor.from_pretrained(HF_MODEL)
-    config = Qwen3ASRConfig(
+    hf_config = Qwen3ASRConfig(
         audio_config={
             "d_model": 32,
             "encoder_layers": 1,
@@ -55,7 +55,7 @@ def build_hf_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     )
     hf_dir = tmp_path_factory.mktemp("hf")
     torch.manual_seed(0)
-    Qwen3ASRForConditionalGeneration(config).save_pretrained(hf_dir)
+    Qwen3ASRForConditionalGeneration(hf_config).save_pretrained(hf_dir)
     processor.save_pretrained(hf_dir)
     return hf_dir
 
@@ -136,9 +136,9 @@ def test_training_lowers_loss(training_log: str) -> None:
 def test_checkpoint_holds_model_config(training_log: str, checkpoint_dir: Path) -> None:
     """Check that the model config is restored from the run config saved with the checkpoint."""
     path = checkpoint_dir / f"iter_{NUM_STEPS:07d}" / "run_config.yaml"
-    config = ModelConfig.from_dict(yaml.safe_load(path.read_text())["model"])
-    assert isinstance(config, SpeechLLMConfig)
-    assert config.encoder_config.d_model == 32
+    model_config = ModelConfig.from_dict(yaml.safe_load(path.read_text())["model"])
+    assert isinstance(model_config, SpeechLLMConfig)
+    assert model_config.encoder_config.d_model == 32
 
 
 def test_training_resumes_from_checkpoint(
