@@ -91,30 +91,6 @@ def _rebase_mappings(
     return rebased
 
 
-def build_qwen3_asr_mappings() -> list[MegatronParamMapping]:
-    """Map the speech LLM built as Qwen3-ASR to Hugging Face's ``Qwen3ASRForConditionalGeneration``.
-
-    - Encoder: ``ENCODER_MAPPINGS`` under ``model.audio_tower``.
-    - Projector: ``PROJECTOR_MAPPINGS`` under ``model.multi_modal_projector``.
-    - LLM: Megatron-Bridge's table of Qwen3, under ``model.language_model``.
-    """
-    audio = f"modality_submodules.{AUDIO_MODALITY}."
-    return [
-        *_rebase_mappings(
-            ENCODER_MAPPINGS, f"{audio}encoders.{ENCODER_NAME}.", "", "model.audio_tower."
-        ),
-        *_rebase_mappings(
-            PROJECTOR_MAPPINGS, f"{audio}input_projections.0.", "", "model.multi_modal_projector."
-        ),
-        *_rebase_mappings(
-            Qwen3Bridge().mapping_registry().get_all_mappings(),
-            "language_model.",
-            "model.",
-            "model.language_model.",
-        ),
-    ]
-
-
 class Qwen3ASRConfigReader(HFConfigReader):
     """Reader of Hugging Face's ``Qwen3ASRConfig``, the shape of a released Qwen3-ASR.
 
@@ -203,3 +179,29 @@ class Qwen3ASRConfigReader(HFConfigReader):
             "vocab-size": text_config.vocab_size,
             "untie-embeddings-and-output-weights": not self.hf_config.tie_word_embeddings,
         }
+
+    def build_mappings(self) -> list[MegatronParamMapping]:
+        """Build the table that ``MappingBridge`` loads the weights of a released Qwen3-ASR with.
+
+        - Encoder: ``ENCODER_MAPPINGS`` under ``model.audio_tower``.
+        - Projector: ``PROJECTOR_MAPPINGS`` under ``model.multi_modal_projector``.
+        - LLM: Megatron-Bridge's table of Qwen3, under ``model.language_model``.
+        """
+        audio = f"modality_submodules.{AUDIO_MODALITY}."
+        return [
+            *_rebase_mappings(
+                ENCODER_MAPPINGS, f"{audio}encoders.{ENCODER_NAME}.", "", "model.audio_tower."
+            ),
+            *_rebase_mappings(
+                PROJECTOR_MAPPINGS,
+                f"{audio}input_projections.0.",
+                "",
+                "model.multi_modal_projector.",
+            ),
+            *_rebase_mappings(
+                Qwen3Bridge().mapping_registry().get_all_mappings(),
+                "language_model.",
+                "model.",
+                "model.language_model.",
+            ),
+        ]

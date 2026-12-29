@@ -1,6 +1,7 @@
 import gc
 import logging
 from dataclasses import dataclass, fields
+from functools import partial
 
 import numpy as np
 import pytest
@@ -25,10 +26,10 @@ from megatron_speech.components.encoders.qwen3_asr import (
 )
 from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMel, Qwen3ASRLogMelConfig
 from megatron_speech.conversion.bridge import MappingBridge
-from megatron_speech.conversion.qwen3_asr import build_qwen3_asr_mappings
+from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
 from megatron_speech.data.packing import AudioTextExample, PackedAudioTextBatch
 from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
-from megatron_speech.models.speech_llm import AUDIO_MODALITY, ENCODER_NAME, build_speech_llm
+from megatron_speech.models.speech_llm import AUDIO_MODALITY, ENCODER_NAME, SpeechLLMBuilder
 from tests.hf_audio_inputs import HF_MODEL, TRANSCRIPT, WAVEFORM_LENGTHS
 from tests.numerical_error import calc_norm_relative_error, calc_relative_error
 from tests.qwen3_asr_config import build_speech_llm_config
@@ -47,7 +48,8 @@ pytestmark = [
 ]
 logger = logging.getLogger(__name__)
 
-BRIDGE = MappingBridge(build_qwen3_asr_mappings())
+HF_CONFIG = Qwen3ASRConfig.from_pretrained(HF_MODEL)
+BRIDGE = MappingBridge(Qwen3ASRConfigReader(HF_CONFIG).build_mappings())
 PROCESSOR = AutoProcessor.from_pretrained(HF_MODEL)
 # 10 s of audio has 130 encoder frames, which the encoder attends in two windows.
 UTTERANCE_LENGTHS = {**WAVEFORM_LENGTHS, "longer-than-a-window": 160000}
@@ -174,17 +176,14 @@ def build_model(
     """Build the speech LLM of the released Qwen3-ASR with its weights, after ``reference``."""
     # Free the model of the previous dtype, which DistributedDataParallel's hooks hold in a cycle.
     gc.collect()
-    config = build_speech_llm_config(
-        Qwen3ASRConfig.from_pretrained(HF_MODEL), dtype, tensor_parallel_size
-    )
-    model = build_speech_llm(config, ProcessGroupCollection.use_mpu_process_groups()).cuda()
-    BRIDGE.load_weights_hf_to_megatron(hf_pretrained, [model])
+    config = build_speech_llm_config(HF_CONFIG, dtype, tensor_parallel_size)
+    config.pre_wrap_hooks.append(partial(BRIDGE.load_weights_hf_to_megatron, hf_pretrained))
     # As in training, Megatron's DistributedDataParallel accumulates the gradients in fp32.
-    return DistributedDataParallel(
-        config.llm_config.transformer,
+    [model] = SpeechLLMBuilder(config).build_distributed_models(
+        ProcessGroupCollection.use_mpu_process_groups(),
         DistributedDataParallelConfig(grad_reduce_in_fp32=True),
-        model,
     )
+    return model
 
 
 @pytest.fixture(name="model_outputs", scope="module")

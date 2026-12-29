@@ -1,10 +1,12 @@
 from abc import ABC, abstractmethod
 
+from megatron.bridge.models.conversion.param_mapping import MegatronParamMapping
+
 from megatron_speech.training.config import ConfigDict
 
 
 class HFConfigReader(ABC):
-    """Reader of a Hugging Face config that gives a run config the shape of the released model.
+    """Reader of a Hugging Face config that gives a run the shape and weights of its model.
 
     One subclass is written for each ``model_type`` of Hugging Face. The settings that it
     returns are defaults: the run config writes only the ones that it changes.
@@ -30,4 +32,15 @@ class HFConfigReader(ABC):
         ConfigDict
             Megatron's flags without ``--`` and their values, as under ``megatron`` in the run
             config.
+        """
+
+    @abstractmethod
+    def build_mappings(self) -> list[MegatronParamMapping]:
+        """Build the table that ``MappingBridge`` loads the weights of the released model with.
+
+        Returns
+        -------
+        list[MegatronParamMapping]
+            The tables of the encoder, the projector and the LLM, joined, with the parameter
+            names of the speech LLM and the weight names of the Hugging Face model.
         """
