@@ -222,22 +222,21 @@ def test_frozen_encoder_keeps_hf_weights(
         f"megatron.save={tmp_path}",
     )
     checkpoint_dir = tmp_path / "iter_0000002"
-    audio = "modality_submodules.audio"
-    hf_names = {
-        f"{audio}.encoders.encoder.conv2d1.weight": "model.audio_tower.conv2d1.weight",
-        f"{audio}.input_projections.0.layers.0.weight": (
-            "model.multi_modal_projector.linear_1.weight"
-        ),
-    }
+    encoder_name = "modality_submodules.audio.encoders.encoder.conv2d1.weight"
+    projector_name = "modality_submodules.audio.input_projections.0.layers.0.weight"
     metadata = FileSystemReader(checkpoint_dir).read_metadata().state_dict_metadata
-    weights = {name: torch.empty(metadata[name].size) for name in hf_names}
-    torch.distributed.checkpoint.load(weights, checkpoint_id=checkpoint_dir, no_dist=True)
+    checkpoint_encoder_weight = torch.empty(metadata[encoder_name].size)
+    checkpoint_projector_weight = torch.empty(metadata[projector_name].size)
+    torch.distributed.checkpoint.load(
+        {encoder_name: checkpoint_encoder_weight, projector_name: checkpoint_projector_weight},
+        checkpoint_id=checkpoint_dir,
+        no_dist=True,
+    )
     hf_weights = load_file(hf_dir / "model.safetensors")
-    encoder_weight, projector_weight = [
-        (weights[name], hf_weights[hf_name]) for name, hf_name in hf_names.items()
-    ]
-    assert torch.equal(*encoder_weight)
-    assert not torch.equal(*projector_weight)
+    hf_encoder_weight = hf_weights["model.audio_tower.conv2d1.weight"]
+    hf_projector_weight = hf_weights["model.multi_modal_projector.linear_1.weight"]
+    assert torch.equal(checkpoint_encoder_weight, hf_encoder_weight)
+    assert not torch.equal(checkpoint_projector_weight, hf_projector_weight)
 
 
 def test_training_lowers_loss(training_log: str) -> None:
