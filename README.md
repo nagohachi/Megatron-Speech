@@ -29,6 +29,10 @@ CUDA_VISIBLE_DEVICES=0,1 apptainer/run.sh python -m torch.distributed.run --npro
 
 学習のデータを lhotse Shar の形式で用意する手順は [docs/data.md](docs/data.md) にある。
 
+## HF 形式への書き出し
+
+学習したモデルを HF 形式で保存する手順は [docs/export.md](docs/export.md) にある。
+
 ## 評価
 
 HF 形式のモデルの WER を測る手順は [docs/evaluation.md](docs/evaluation.md) にある。
@@ -54,6 +58,7 @@ patches/                    Megatron-LM へのパッチ（現在は空）
 apptainer/                  コンテナの起動スクリプトと venv の構築
 megatron_speech/
   components/               音声 LLM の component（encoder、projector、音声の head）
+  conversion/               HF と Megatron の間の重みの変換と、HF 形式への書き出し
   data/                     学習の入力を作る処理（コーパスの recipe、Shar の書き出しなど）
   evaluation/               学習したモデルの評価（WER の測定）
   training/                 学習の entry point、設定ファイルの読み込み、recipe
