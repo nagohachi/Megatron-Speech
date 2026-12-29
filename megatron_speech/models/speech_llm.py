@@ -1,11 +1,14 @@
 from dataclasses import dataclass
+from typing import ClassVar
 
 from megatron.core.models.mimo import MimoModel
 from megatron.core.models.mimo.config.base_configs import MimoModelConfig
 from megatron.core.models.mimo.submodules.audio import AudioModalitySubmodules
 from megatron.core.process_groups_config import ProcessGroupCollection
+from megatron.core.transformer import TransformerConfig
 from megatron.core.transformer.spec_utils import ModuleSpec
-from megatron.training.models.gpt import GPTModelConfig, default_layer_spec
+from megatron.training.models.base import ModelConfig
+from megatron.training.models.gpt import GPTModelBuilder, GPTModelConfig, default_layer_spec
 from megatron.training.vocab_utils import calculate_padded_vocab_size
 
 from megatron_speech.components.registry import (
@@ -25,20 +28,35 @@ ENCODER_NAME = "encoder"
 COMPONENT_NAMES = ("encoder", "projector", "language_model")
 
 
-@dataclass
-class SpeechLLMConfig:
+@dataclass(kw_only=True)
+class SpeechLLMConfig(ModelConfig):
     """Shape of the speech LLM: the LLM, the audio encoder and the projector between them.
 
     Each ``audio_token_id`` in the LLM's input takes one projected encoder frame, in order.
     The parameters of the components in ``frozen_components``, from ``COMPONENT_NAMES``, are not
     trained.
+
+    Megatron's training loop builds the model from this config with ``SpeechLLMBuilder``. A
+    function in ``pre_wrap_hooks``, such as one that loads Hugging Face weights, runs on the
+    model before the mixed precision and data parallel wrappers.
     """
 
+    builder: ClassVar[str] = "megatron_speech.models.speech_llm.SpeechLLMBuilder"
     llm_config: GPTModelConfig
     encoder_config: EncoderConfig
     projector_config: ProjectorConfig
     audio_token_id: int
     frozen_components: tuple[str, ...] = ()
+
+    @property
+    def transformer(self) -> TransformerConfig:
+        """Config of the LLM's layers, from which Megatron takes the parallelism and precision."""
+        return self.llm_config.transformer
+
+    @property
+    def make_vocab_size_divisible_by(self) -> int:
+        """Multiple to which Megatron pads the vocabulary when it builds the tokenizer."""
+        return self.llm_config.make_vocab_size_divisible_by
 
     @classmethod
     def build(cls, llm_config: GPTModelConfig, model_section: ConfigDict) -> "SpeechLLMConfig":
@@ -212,3 +230,22 @@ def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollect
     for name in config.frozen_components:
         component_modules[name].requires_grad_(False)
     return model
+
+
+class SpeechLLMBuilder(GPTModelBuilder):
+    """Builder that Megatron's training loop makes from a ``SpeechLLMConfig`` to get the model.
+
+    ``GPTModelBuilder.build_distributed_models`` runs the hooks of the config and wraps the model
+    that ``build_model`` returns. Of the config, it reads only the fields of every
+    ``ModelConfig`` and ``transformer``.
+    """
+
+    def build_model(
+        self,
+        pg_collection: ProcessGroupCollection,
+        pre_process: bool | None = None,
+        post_process: bool | None = None,
+        vp_stage: int | None = None,
+    ) -> MimoModel:
+        """Build the speech LLM, which is whole on every rank whatever pipeline stage is given."""
+        return build_speech_llm(self._model_config, pg_collection)
