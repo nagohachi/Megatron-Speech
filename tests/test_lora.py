@@ -441,13 +441,12 @@ def test_checkpoint_restores_adapters(
                 param.copy_(torch.randn(param.shape, generator=generator))
     checkpoint_dir = take_rank0_path(tmp_path)
     dist_checkpointing.save(new_lora_layer.sharded_state_dict(), checkpoint_dir)
-    loaded_layer = plain_layer
-    apply_lora(loaded_layer, LORA_CONFIG)
-    loaded_layer.load_state_dict(
-        dist_checkpointing.load(loaded_layer.sharded_state_dict(), checkpoint_dir)
+    apply_lora(plain_layer, LORA_CONFIG)
+    plain_layer.load_state_dict(
+        dist_checkpointing.load(plain_layer.sharded_state_dict(), checkpoint_dir)
     )
     saved_params = dict(new_lora_layer.named_parameters())
-    for name, param in loaded_layer.named_parameters():
+    for name, param in plain_layer.named_parameters():
         assert torch.equal(param, saved_params[name]), name
 
 
