@@ -6,11 +6,17 @@ import pytest
 import torch
 from megatron.bridge.models.conversion.param_mapping import merge_qkv_weights
 from megatron.core import dist_checkpointing, parallel_state
+from megatron.core.extensions.transformer_engine import (
+    TEColumnParallelLinear,
+    TENorm,
+    TERowParallelLinear,
+)
 from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_with_transformer_engine_spec
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer import TransformerConfig
 from megatron.core.transformer.enums import AttnMaskType
-from megatron.core.transformer.spec_utils import build_module
+from megatron.core.transformer.mlp import MLP, MLPSubmodules
+from megatron.core.transformer.spec_utils import ModuleSpec, build_module
 from megatron.core.transformer.transformer_layer import TransformerLayer
 
 from megatron_speech.peft.lora import LORA_TARGET_MODULES, LoRAConfig, LoRALinear, apply_lora
@@ -26,7 +32,9 @@ SEQUENCE_LENGTH = 8
 ROW_PARALLEL_LAYER_NAMES = ("linear_proj", "linear_fc2")
 BATCH_SIZE = 2
 # The encoder's LayerNorm is zero-centered, so that both ways of reading a norm weight are tested.
-WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", ["llm", "encoder"])
+# "separate-norm" is the LLM's layer with its norms as layers of their own, so that the linear
+# layers that LoRA adapts are TEColumnParallelLinear without a fused norm.
+WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", ["llm", "encoder", "separate-norm"])
 
 
 @dataclass
@@ -54,7 +62,7 @@ def build_transformer_config(
     layer_kind: str, dtype: torch.dtype, tensor_parallel_size: int, sequence_parallel: bool
 ) -> TransformerConfig:
     """Build the config of a small transformer layer of ``layer_kind``."""
-    if layer_kind == "llm":
+    if layer_kind != "encoder":
         kind_settings = {
             "num_query_groups": 2,
             "normalization": "RMSNorm",
@@ -95,12 +103,22 @@ def build_layer(config: TransformerConfig, layer_kind: str) -> TransformerLayer:
     layer_spec = get_gpt_layer_with_transformer_engine_spec()
     if layer_kind == "encoder":
         layer_spec.submodules.self_attention.params["attn_mask_type"] = AttnMaskType.no_mask
+    if layer_kind == "separate-norm":
+        layer_spec.submodules.input_layernorm = TENorm
+        layer_spec.submodules.self_attention.submodules.linear_qkv = TEColumnParallelLinear
+        layer_spec.submodules.pre_mlp_layernorm = TENorm
+        layer_spec.submodules.mlp = ModuleSpec(
+            module=MLP,
+            submodules=MLPSubmodules(
+                linear_fc1=TEColumnParallelLinear, linear_fc2=TERowParallelLinear
+            ),
+        )
     layer = build_module(layer_spec, config=config, layer_number=1).cuda()
     with torch.no_grad():
         for name, param in layer.named_parameters():
-            if name.endswith("layer_norm_weight"):
+            if name.endswith(("layer_norm_weight", "layernorm.weight")):
                 param.normal_(0.0 if config.layernorm_zero_centered_gamma else 1.0, 0.1)
-            elif name.endswith("layer_norm_bias"):
+            elif name.endswith(("layer_norm_bias", "layernorm.bias")):
                 param.normal_(0.0, 0.1)
     return layer
 
