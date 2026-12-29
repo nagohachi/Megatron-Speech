@@ -151,12 +151,24 @@ class AudioTextDatasetsProvider:
         The sampler runs in the workers, so that the shards are read outside the training
         process. The training data are not divided among the data parallel ranks: in each
         worker of each rank, all shards are read over and over, each time in an order drawn from
-        the seed, ``num_consumed_rows``, the data parallel rank and the worker. The ranks of one
-        data parallel group read in the same order.
+        the seed, the consumed rows, the data parallel rank and the worker.
 
-        ``num_consumed_rows`` is the number of rows that all ranks were trained on before this
-        run, 0 for a new training. A resumed training so reads the data in a new order, instead
-        of training again on the utterances that it started with.
+        Parameters
+        ----------
+        data_parallel_rank
+            Rank that the micro-batches are for. The ranks of one data parallel group pass the
+            same one and are given the same micro-batches.
+        data_parallel_size
+            Number of data parallel ranks.
+        num_consumed_rows
+            Number of rows that all ranks were trained on before this run, 0 for a new training.
+            With it, a resumed training reads the data in a new order, instead of training again
+            on the utterances that it started with.
+
+        Returns
+        -------
+        DataLoader
+            Loader of the micro-batches, each of one packed row.
         """
         # Not a sum: lhotse adds 100 per worker and 100000 per rank to the seed, so a sum could
         # give one worker the order of the shards that another worker had before.
