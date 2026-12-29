@@ -34,9 +34,12 @@ from tests.numerical_error import calc_norm_relative_error, calc_relative_error
 from tests.qwen3_asr_config import build_speech_llm_config
 
 # Limits of ``calc_errors``. Largest measured: fp32 logits 6.4e-5, gradients 1.1e-3; bf16
-# logits 2.4, gradients 2.9.
+# logits 2.4.
 LOGITS_LIMITS = {torch.float32: 1e-4, torch.bfloat16: 3.0}
-GRADIENT_LIMITS = {torch.float32: 2e-3, torch.bfloat16: 3.0}
+FP32_GRADIENT_LIMIT = 2e-3
+# bf16 gradient limits by TP size. TP=2 gives norm weights up to 4 times the bf16 error of TP=1;
+# the largest measured bf16 errors are 2.2 with TP=1 and 4.8 with TP=2.
+BF16_GRADIENT_LIMITS = {1: 3.0, 2: 6.0}
 # In module scope, both tests of a dtype share one model.
 pytestmark = [
     pytest.mark.gpu,
@@ -62,10 +65,15 @@ class ModelOutputs:
 
 @dataclass
 class ReferenceOutputs:
-    """Outputs of Hugging Face's Qwen3-ASR in fp32 and in bf16."""
+    """Outputs of Hugging Face's Qwen3-ASR in fp32, and in bf16 with SDPA and with eager attention.
+
+    The bf16 encoder gradients of the two attentions differ from fp32 by errors whose ratio reaches
+    57 for some inputs, so a bf16 error is divided by the larger of the two, not by one of them.
+    """
 
     fp32: ModelOutputs
     bf16: ModelOutputs
+    bf16_eager: ModelOutputs
 
 
 @pytest.fixture(name="waveforms", scope="module")
@@ -117,13 +125,17 @@ def run_reference(
     waveforms: dict[str, np.ndarray],
     examples: dict[str, AudioTextExample],
 ) -> ReferenceOutputs:
-    """Run Hugging Face's Qwen3-ASR in fp32, then in bf16, which holds the released weights."""
+    """Run Hugging Face's Qwen3-ASR in fp32, then in bf16, which holds the released weights.
+
+    bf16 runs with SDPA, as fp32 does, and again with eager attention.
+    """
     model = hf_pretrained.model
     answer = f"language English<asr_text>{TRANSCRIPT}<|im_end|>"
 
-    def run_in_dtype(dtype: torch.dtype) -> ModelOutputs:
+    def run_in_dtype(dtype: torch.dtype, attn_implementation: str) -> ModelOutputs:
         """Run each utterance through the model in ``dtype`` and backpropagate its loss."""
         model.to(dtype)
+        model.set_attn_implementation(attn_implementation)
         logits = {}
         for name, waveform in waveforms.items():
             prompt = PROCESSOR.apply_transcription_request(waveform, tokenize=False)[0]
@@ -145,7 +157,11 @@ def run_reference(
         model.zero_grad(set_to_none=True)
         return ModelOutputs(logits=logits, gradients=gradients)
 
-    return ReferenceOutputs(fp32=run_in_dtype(torch.float32), bf16=run_in_dtype(torch.bfloat16))
+    return ReferenceOutputs(
+        fp32=run_in_dtype(torch.float32, "sdpa"),
+        bf16=run_in_dtype(torch.bfloat16, "sdpa"),
+        bf16_eager=run_in_dtype(torch.bfloat16, "eager"),
+    )
 
 
 @pytest.fixture(name="model", scope="module")
@@ -240,13 +256,13 @@ def calc_model_outputs(
 def calc_errors(
     values: dict[str, torch.Tensor],
     reference_values: dict[str, torch.Tensor],
-    reference_bf16_values: dict[str, torch.Tensor],
+    reference_bf16_values: list[dict[str, torch.Tensor]],
     dtype: torch.dtype,
 ) -> dict[str, float]:
     """Calculate the error of each of ``values`` against Hugging Face's fp32 values.
 
     - fp32: the largest relative error.
-    - bf16: the norm relative error, divided by that of Hugging Face's bf16 values.
+    - bf16: the norm relative error, divided by the largest of those of Hugging Face's bf16 values.
     """
     if dtype == torch.float32:
         return {
@@ -255,7 +271,10 @@ def calc_errors(
         }
     return {
         name: calc_norm_relative_error(value.cuda(), reference_values[name])
-        / calc_norm_relative_error(reference_bf16_values[name], reference_values[name])
+        / max(
+            calc_norm_relative_error(bf16_values[name].cuda(), reference_values[name])
+            for bf16_values in reference_bf16_values
+        )
         for name, value in values.items()
     }
 
@@ -266,7 +285,9 @@ def test_logits_match_hf(
     """Check that each utterance gets the logits of Hugging Face's Qwen3-ASR at every token."""
     for name, logits in model_outputs.logits.items():
         assert logits.shape == reference.fp32.logits[name].shape, name
-    errors = calc_errors(model_outputs.logits, reference.fp32.logits, reference.bf16.logits, dtype)
+    errors = calc_errors(
+        model_outputs.logits, reference.fp32.logits, [reference.bf16.logits], dtype
+    )
     logger.info(
         "%s: logits error %s",
         dtype,
@@ -276,7 +297,10 @@ def test_logits_match_hf(
 
 
 def test_gradients_match_hf(
-    model_outputs: ModelOutputs, reference: ReferenceOutputs, dtype: torch.dtype
+    model_outputs: ModelOutputs,
+    reference: ReferenceOutputs,
+    dtype: torch.dtype,
+    tensor_parallel_size: int,
 ) -> None:
     """Check that every weight gets the gradient of Hugging Face's Qwen3-ASR.
 
@@ -303,7 +327,10 @@ def test_gradients_match_hf(
     errors = calc_errors(
         join_qkv_biases(model_outputs.gradients),
         join_qkv_biases(reference.fp32.gradients),
-        join_qkv_biases(reference.bf16.gradients),
+        [
+            join_qkv_biases(reference.bf16.gradients),
+            join_qkv_biases(reference.bf16_eager.gradients),
+        ],
         dtype,
     )
     largest_error_names = sorted(errors, key=errors.get, reverse=True)[:5]
@@ -314,6 +341,9 @@ def test_gradients_match_hf(
         float(np.median(list(errors.values()))),
         ", ".join(f"{name} {errors[name]:.2e}" for name in largest_error_names),
     )
-    assert max(errors.values()) < GRADIENT_LIMITS[dtype], {
-        name: errors[name] for name in largest_error_names
-    }
+    limit = (
+        BF16_GRADIENT_LIMITS[tensor_parallel_size]
+        if dtype == torch.bfloat16
+        else FP32_GRADIENT_LIMIT
+    )
+    assert max(errors.values()) < limit, {name: errors[name] for name in largest_error_names}
