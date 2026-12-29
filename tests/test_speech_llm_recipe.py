@@ -66,6 +66,7 @@ def test_rejects_change_of_fixed_megatron_arg() -> None:
             r"model\.projector\.type='qformer' differs",
         ),
         ({"data": {"language": None}}, r"data\.language must be the full name"),
+        ({"data": {"force_language": "false"}}, r"data\.force_language must be true or false"),
         ({"data": {"num_worker": 2}}, r"data has no settings \['num_worker'\]"),
         ({"data": {"train_shar_dirs": "shar"}}, r"data\.train_shar_dirs must be a list"),
         (
@@ -82,6 +83,7 @@ def test_rejects_change_of_fixed_megatron_arg() -> None:
         "unknown-model",
         "component-type",
         "language",
+        "force-language",
         "unknown-data",
         "dirs",
         "bucketing",

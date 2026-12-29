@@ -207,8 +207,8 @@ class SpeechLLMRecipe(Recipe):
         ValueError
             When ``model`` has an unknown setting, when ``model.hf_checkpoint`` is missing or is no
             Qwen3-ASR, when a component has another type than the checkpoint's, when
-            ``data.language`` is missing, or when ``AudioTextDataConfig`` rejects the other
-            settings of ``data``.
+            ``data.language`` is missing, when ``data.force_language`` is no bool, or when
+            ``AudioTextDataConfig`` rejects the other settings of ``data``.
         """
 
         def load_hf_config() -> Qwen3ASRConfig:
@@ -254,6 +254,10 @@ class SpeechLLMRecipe(Recipe):
                 f"English, got {self.language!r}"
             )
         self.force_language = data_section.pop("force_language", False)
+        if not isinstance(self.force_language, bool):
+            raise ValueError(
+                f"data.force_language must be true or false, got {self.force_language!r}"
+            )
         self.data_config = AudioTextDataConfig.build(data_section)
         self.processor = AutoProcessor.from_pretrained(self.hf_checkpoint)
 
