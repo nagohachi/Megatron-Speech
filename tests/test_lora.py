@@ -479,6 +479,19 @@ def test_rejects_module_without_targets() -> None:
 
 
 @WITH_LAYER_KINDS
+def test_adapts_only_chosen_targets(plain_layer: TransformerLayer) -> None:
+    """Check that LoRA replaces only the layers of ``target_modules`` and freezes the rest."""
+    lora_config = replace(LORA_CONFIG, target_modules=("linear_qkv", "linear_fc2"))
+    assert apply_lora(plain_layer, lora_config) == 2
+    adapted_names = {
+        name for name, module in plain_layer.named_modules() if isinstance(module, LoRALinear)
+    }
+    assert adapted_names == {"self_attention.linear_qkv", "mlp.linear_fc2"}
+    for name, param in plain_layer.named_parameters():
+        assert param.requires_grad == (".lora_" in name), name
+
+
+@WITH_LAYER_KINDS
 def test_rejects_second_application(new_lora_layer: TransformerLayer) -> None:
     """Check that applying LoRA to a module that already has it raises ValueError."""
     with pytest.raises(ValueError, match="already has LoRA layers"):
