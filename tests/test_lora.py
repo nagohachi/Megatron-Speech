@@ -280,6 +280,7 @@ def calc_lora_layer_outputs(
 
 @pytest.fixture(name="reference_outputs")
 def run_reference_layer(
+    reference_config: TransformerConfig,
     reference_layer: TransformerLayer,
     layer_input: torch.Tensor,
     full_adapters: dict[str, FullAdapter],
@@ -290,7 +291,7 @@ def run_reference_layer(
     The updates of the projections are placed into Megatron's fused weights as Megatron-Bridge
     places Hugging Face's weights, and their gradients are summed over TP and cut to this rank's.
     """
-    config = reference_layer.config
+    config = reference_config
     tp_rank = parallel_state.get_tensor_model_parallel_rank()
     scale = LORA_CONFIG.lora_alpha / LORA_CONFIG.r
 
@@ -395,29 +396,34 @@ def test_adapter_gradients_match_merged_weights(
     assert errors[largest_error_name] < TOLERANCES[dtype], errors
 
 
+@pytest.fixture(name="plain_config")
+def build_plain_config(layer_kind: LayerKind, tensor_parallel_size: int) -> TransformerConfig:
+    """Build the fp32 config of a layer without sequence parallelism."""
+    return build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False)
+
+
 @pytest.fixture(name="plain_layer")
-def build_plain_layer(layer_kind: LayerKind, tensor_parallel_size: int) -> TransformerLayer:
+def build_plain_layer(plain_config: TransformerConfig, layer_kind: LayerKind) -> TransformerLayer:
     """Build an fp32 layer without LoRA and without sequence parallelism."""
-    return build_layer(
-        build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
-        layer_kind,
-    )
+    return build_layer(plain_config, layer_kind)
 
 
 @pytest.fixture(name="new_lora_layer")
-def build_new_lora_layer(plain_layer: TransformerLayer, layer_kind: LayerKind) -> TransformerLayer:
+def build_new_lora_layer(
+    plain_config: TransformerConfig, layer_kind: LayerKind
+) -> TransformerLayer:
     """Build a layer like ``plain_layer`` and apply LoRA to it as training does."""
-    layer = build_layer(plain_layer.config, layer_kind)
+    layer = build_layer(plain_config, layer_kind)
     assert apply_lora(layer, LORA_CONFIG) == len(LORA_TARGET_MODULES)
     return layer
 
 
 @WITH_LAYER_KINDS
 def test_new_adapters_give_base_output(
-    new_lora_layer: TransformerLayer, plain_layer: TransformerLayer
+    new_lora_layer: TransformerLayer, plain_layer: TransformerLayer, plain_config: TransformerConfig
 ) -> None:
     """Check that the layer gives the output of the layer without LoRA until B is trained."""
-    layer_input = build_full_input(plain_layer.config).cuda()
+    layer_input = build_full_input(plain_config).cuda()
     output, _ = new_lora_layer(layer_input, attention_mask=None)
     base_output, _ = plain_layer(layer_input, attention_mask=None)
     assert torch.equal(output, base_output)
