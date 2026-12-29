@@ -1,4 +1,4 @@
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 
 from megatron.core.transformer import MegatronModule
 
@@ -50,6 +50,17 @@ class ComponentRegistry[ConfigT]:
         if unknown_keys:
             raise ValueError(
                 f"model.{self.kind} of type {type_name!r} has no fields {sorted(unknown_keys)}"
+            )
+        missing_keys = [
+            field.name
+            for field in fields(config_class)
+            if field.default is MISSING
+            and field.default_factory is MISSING
+            and field.name not in section
+        ]
+        if missing_keys:
+            raise ValueError(
+                f"model.{self.kind} of type {type_name!r} needs the fields {missing_keys}"
             )
         return config_class(**section)
 

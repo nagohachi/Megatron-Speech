@@ -39,6 +39,14 @@ def test_rejects_key_that_is_no_field() -> None:
         ENCODERS.build_config({"type": "qwen3_asr", "d": 1})
 
 
+def test_rejects_section_without_required_field() -> None:
+    """Check that a section without a field that has no default raises ValueError naming it."""
+    with pytest.raises(
+        ValueError, match=r"model\.projector of type 'mlp' needs the fields \['output_size'\]"
+    ):
+        PROJECTORS.build_config({"type": "mlp", "input_size": 32})
+
+
 def test_rejects_config_of_unregistered_class() -> None:
     """Check that a config whose class no type has raises ValueError that names the class."""
     config = QFormerProjectorConfig(encoder_hidden_size=32, output_size=64)
