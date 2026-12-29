@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal, get_args
 
 import pytest
 import torch
@@ -32,9 +33,11 @@ SEQUENCE_LENGTH = 8
 ROW_PARALLEL_LAYER_NAMES = ("linear_proj", "linear_fc2")
 BATCH_SIZE = 2
 # The encoder's LayerNorm is zero-centered, so that both ways of reading a norm weight are tested.
-# "separate-norm" is the LLM's layer with its norms as layers of their own, so that the linear
-# layers that LoRA adapts are TEColumnParallelLinear without a fused norm.
-WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", ["llm", "encoder", "separate-norm"])
+# "llm" is a layer like Qwen3's, "encoder" one like Qwen3-ASR's encoder, and "separate-norm" the
+# LLM's layer with its norms as layers of their own, so that the linear layers that LoRA adapts
+# are TEColumnParallelLinear without a fused norm.
+type LayerKind = Literal["llm", "encoder", "separate-norm"]
+WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", get_args(LayerKind.__value__))
 
 
 @dataclass
@@ -59,10 +62,10 @@ class LayerOutputs:
 
 
 def build_transformer_config(
-    layer_kind: str, dtype: torch.dtype, tensor_parallel_size: int, sequence_parallel: bool
+    layer_kind: LayerKind, dtype: torch.dtype, tensor_parallel_size: int, sequence_parallel: bool
 ) -> TransformerConfig:
     """Build the config of a small transformer layer of ``layer_kind``."""
-    if layer_kind != "encoder":
+    if layer_kind in ("llm", "separate-norm"):
         kind_settings = {
             "num_query_groups": 2,
             "normalization": "RMSNorm",
@@ -70,12 +73,14 @@ def build_transformer_config(
             "activation_func": torch.nn.functional.silu,
             "add_bias_linear": False,
         }
-    else:
+    elif layer_kind == "encoder":
         kind_settings = {
             "normalization": "LayerNorm",
             "layernorm_zero_centered_gamma": True,
             "add_bias_linear": True,
         }
+    else:
+        raise ValueError(f"layer_kind={layer_kind!r} is not one of {get_args(LayerKind.__value__)}")
     return TransformerConfig(
         num_layers=1,
         hidden_size=64,
@@ -92,7 +97,7 @@ def build_transformer_config(
     )
 
 
-def build_layer(config: TransformerConfig, layer_kind: str) -> TransformerLayer:
+def build_layer(config: TransformerConfig, layer_kind: LayerKind) -> TransformerLayer:
     """Build a transformer layer with Megatron's Transformer Engine spec and random weights.
 
     The norm weights and biases are random too, as Megatron initializes them to constants that
@@ -131,7 +136,7 @@ def build_full_input(config: TransformerConfig) -> torch.Tensor:
 
 @pytest.fixture(name="reference_config")
 def build_reference_config(
-    layer_kind: str, tensor_parallel_size: int, sequence_parallel: bool
+    layer_kind: LayerKind, tensor_parallel_size: int, sequence_parallel: bool
 ) -> TransformerConfig:
     """Build the fp32 config of the reference layer."""
     return build_transformer_config(
@@ -140,7 +145,9 @@ def build_reference_config(
 
 
 @pytest.fixture(name="reference_layer")
-def build_reference_layer(reference_config: TransformerConfig, layer_kind: str) -> TransformerLayer:
+def build_reference_layer(
+    reference_config: TransformerConfig, layer_kind: LayerKind
+) -> TransformerLayer:
     """Build the fp32 layer without LoRA that the reference runs."""
     return build_layer(reference_config, layer_kind)
 
@@ -189,7 +196,7 @@ def build_full_adapters(
 def build_lora_layer(
     reference_config: TransformerConfig,
     dtype: torch.dtype,
-    layer_kind: str,
+    layer_kind: LayerKind,
     reference_layer: TransformerLayer,
     full_adapters: dict[str, FullAdapter],
     tensor_parallel_size: int,
@@ -389,7 +396,7 @@ def test_adapter_gradients_match_merged_weights(
 
 
 @pytest.fixture(name="plain_layer")
-def build_plain_layer(layer_kind: str, tensor_parallel_size: int) -> TransformerLayer:
+def build_plain_layer(layer_kind: LayerKind, tensor_parallel_size: int) -> TransformerLayer:
     """Build an fp32 layer without LoRA and without sequence parallelism."""
     return build_layer(
         build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
@@ -398,7 +405,7 @@ def build_plain_layer(layer_kind: str, tensor_parallel_size: int) -> Transformer
 
 
 @pytest.fixture(name="new_lora_layer")
-def build_new_lora_layer(plain_layer: TransformerLayer, layer_kind: str) -> TransformerLayer:
+def build_new_lora_layer(plain_layer: TransformerLayer, layer_kind: LayerKind) -> TransformerLayer:
     """Build a layer like ``plain_layer`` and apply LoRA to it as training does."""
     layer = build_layer(plain_layer.config, layer_kind)
     assert apply_lora(layer, LORA_CONFIG) == len(LORA_TARGET_MODULES)
