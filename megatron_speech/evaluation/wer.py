@@ -26,8 +26,8 @@ def main(argv: list[str] | None = None) -> None:
     def parse_args() -> argparse.Namespace:
         """Parse ``argv`` and check that the shards exist before the model is loaded."""
         parser = argparse.ArgumentParser(
-            description="Measure the word error rate of a Qwen3-ASR model in the Hugging Face format. "
-            "The model is run in the dtype and with the generation config of its checkpoint."
+            description="Measure the word error rate of a Qwen3-ASR model in the Hugging Face "
+            "format. The dtype and the generation config are those of the checkpoint."
         )
         parser.add_argument("recipe", choices=sorted(RECIPES), help="name of the corpus recipe")
         parser.add_argument("model", help="Hugging Face model id or checkpoint directory")
@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.add_argument("output_dir", type=Path)
         parser.add_argument(
             "--language",
-            help="language that is forced, such as English; by default, it is detected by the model",
+            help="language that is forced, such as English; by default, the model detects it",
         )
         parser.add_argument(
             "--max-batch-duration",
