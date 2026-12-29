@@ -12,11 +12,7 @@ class _ShardedContainerMixin(torch.nn.Module):
         sharded_offsets: tuple[tuple[int, int, int], ...] = (),
         metadata: dict[str, torch.distributed.ProcessGroup] | None = None,
     ) -> ShardedStateDict:
-        """Build the sharded state dict of every layer, with the arguments of Megatron's modules.
-
-        Megatron takes the parameters of a module without this method, such as PyTorch's
-        containers, as equal on every tensor parallel rank and saves those of one rank only.
-        """
+        """Build the sharded state dict of every layer, so that each rank's part is saved."""
         sharded_state_dict = {}
         for name, module in self.named_children():
             sharded_state_dict.update(
