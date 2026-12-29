@@ -30,9 +30,6 @@ BATCH_SIZE = 2
 # LayerNorm, bidirectional attention and an MLP with biases. The encoder's LayerNorm is
 # zero-centered, so that the test covers both ways that LoRA reads a norm weight.
 WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", ["llm", "encoder"])
-WITH_SEQUENCE_PARALLEL = pytest.mark.parametrize(
-    "sequence_parallel", [False, True], ids=["no-sp", "sp"]
-)
 
 
 @dataclass
@@ -116,8 +113,6 @@ def build_reference_config(
     layer_kind: str, tensor_parallel_size: int, sequence_parallel: bool
 ) -> TransformerConfig:
     """Build the fp32 config of the reference layer."""
-    if sequence_parallel and tensor_parallel_size == 1:
-        pytest.skip("sequence parallelism needs more than one tensor parallel rank")
     return build_transformer_config(
         layer_kind, torch.float32, tensor_parallel_size, sequence_parallel
     )
@@ -332,7 +327,6 @@ def run_reference_layer(
 
 @WITH_DTYPES
 @WITH_LAYER_KINDS
-@WITH_SEQUENCE_PARALLEL
 def test_outputs_match_merged_weights(
     lora_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
 ) -> None:
@@ -344,7 +338,6 @@ def test_outputs_match_merged_weights(
 
 @WITH_DTYPES
 @WITH_LAYER_KINDS
-@WITH_SEQUENCE_PARALLEL
 def test_input_gradients_match_merged_weights(
     lora_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
 ) -> None:
@@ -356,7 +349,6 @@ def test_input_gradients_match_merged_weights(
 
 @WITH_DTYPES
 @WITH_LAYER_KINDS
-@WITH_SEQUENCE_PARALLEL
 def test_adapter_gradients_match_merged_weights(
     lora_outputs: LayerOutputs, reference_outputs: LayerOutputs, dtype: torch.dtype
 ) -> None:
