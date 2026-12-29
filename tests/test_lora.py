@@ -25,10 +25,7 @@ SEQUENCE_LENGTH = 8
 # Layers that TE splits over their input features; the others split over their outputs.
 ROW_PARALLEL_LAYER_NAMES = ("linear_proj", "linear_fc2")
 BATCH_SIZE = 2
-# Transformer layers of the two kinds that LoRA adapts in the speech LLM: the LLM's, with
-# RMSNorm, grouped query attention and a gated MLP without biases, and the encoder's, with
-# LayerNorm, bidirectional attention and an MLP with biases. The encoder's LayerNorm is
-# zero-centered, so that the test covers both ways that LoRA reads a norm weight.
+# The encoder's LayerNorm is zero-centered, so that both ways of reading a norm weight are tested.
 WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", ["llm", "encoder"])
 
 
