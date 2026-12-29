@@ -161,12 +161,13 @@ def build_full_adapters(
     B is not 0, as LoRA initializes it, so that the update shows in the outputs. The values are
     rounded to ``dtype``, so that the layer under test and the reference hold the same ones.
     """
-    config = reference_config
-    hidden_size = config.hidden_size
-    num_query_groups = config.num_query_groups or config.num_attention_heads
-    q_size = config.num_attention_heads * config.kv_channels
-    kv_size = num_query_groups * config.kv_channels
-    fc1_output_sizes = [config.ffn_hidden_size] * (2 if config.gated_linear_unit else 1)
+    hidden_size = reference_config.hidden_size
+    num_query_groups = reference_config.num_query_groups or reference_config.num_attention_heads
+    q_size = reference_config.num_attention_heads * reference_config.kv_channels
+    kv_size = num_query_groups * reference_config.kv_channels
+    fc1_output_sizes = [reference_config.ffn_hidden_size] * (
+        2 if reference_config.gated_linear_unit else 1
+    )
     projection_shapes = {
         "self_attention.linear_qkv": [
             (q_size, hidden_size),
@@ -175,7 +176,7 @@ def build_full_adapters(
         ],
         "self_attention.linear_proj": [(hidden_size, q_size)],
         "mlp.linear_fc1": [(size, hidden_size) for size in fc1_output_sizes],
-        "mlp.linear_fc2": [(hidden_size, config.ffn_hidden_size)],
+        "mlp.linear_fc2": [(hidden_size, reference_config.ffn_hidden_size)],
     }
     generator = torch.Generator().manual_seed(2)
 
@@ -235,9 +236,8 @@ def build_layer_input(
 ) -> torch.Tensor:
     """Build the fp32 ``[sequence, batch, hidden]`` input, split over TP with sequence
     parallelism."""
-    config = reference_config
-    full_input = build_full_input(config)
-    if config.sequence_parallel:
+    full_input = build_full_input(reference_config)
+    if reference_config.sequence_parallel:
         tp_rank = parallel_state.get_tensor_model_parallel_rank()
         full_input = full_input.chunk(tensor_parallel_size)[tp_rank]
     return full_input.cuda()
@@ -291,7 +291,6 @@ def run_reference_layer(
     The updates of the projections are placed into Megatron's fused weights as Megatron-Bridge
     places Hugging Face's weights, and their gradients are summed over TP and cut to this rank's.
     """
-    config = reference_config
     tp_rank = parallel_state.get_tensor_model_parallel_rank()
     scale = LORA_CONFIG.lora_alpha / LORA_CONFIG.r
 
@@ -304,7 +303,9 @@ def run_reference_layer(
         if name.endswith(ROW_PARALLEL_LAYER_NAMES):
             return updates[0].chunk(tensor_parallel_size, dim=1)[tp_rank]
         if name.endswith("linear_qkv"):
-            return merge_qkv_weights(config, *updates).chunk(tensor_parallel_size)[tp_rank]
+            return merge_qkv_weights(reference_config, *updates).chunk(tensor_parallel_size)[
+                tp_rank
+            ]
         # A gated linear_fc1 holds this rank's part of gate, then of up.
         return torch.cat([update.chunk(tensor_parallel_size)[tp_rank] for update in updates])
 
