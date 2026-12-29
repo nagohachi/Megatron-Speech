@@ -16,7 +16,14 @@ class LibriSpeechRecipe(CorpusRecipe):
         ``train-clean-100`` and ``dev-clean``. The audio files are read in ``num_jobs`` threads.
         """
         manifests = prepare_librispeech(corpus_dir, dataset_parts=parts, num_jobs=num_jobs)
-        return {part: CutSet.from_manifests(**manifests[part]) for part in parts}
+        # From lhotse 2.0 on, each part also has "cuts", which from_manifests does not take.
+        return {
+            part: CutSet.from_manifests(
+                recordings=manifests[part]["recordings"],
+                supervisions=manifests[part]["supervisions"],
+            )
+            for part in parts
+        }
 
     def normalize_transcript(self, transcript: str) -> str:
         """Return ``transcript`` in lowercase; the transcripts of LibriSpeech are in capitals."""
