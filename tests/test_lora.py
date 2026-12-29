@@ -469,9 +469,12 @@ def test_rejects_invalid_config(
 
 
 def test_rejects_module_without_targets() -> None:
-    """Check that applying LoRA to a module without the target layers raises ValueError."""
+    """Check that applying LoRA to a module without the target layers raises ValueError and
+    leaves the module trainable."""
+    module = torch.nn.Sequential(torch.nn.Linear(4, 4))
     with pytest.raises(ValueError, match="has no layer of target_modules"):
-        apply_lora(torch.nn.Sequential(torch.nn.Linear(4, 4)), LORA_CONFIG)
+        apply_lora(module, LORA_CONFIG)
+    assert all(param.requires_grad for param in module.parameters())
 
 
 @WITH_LAYER_KINDS

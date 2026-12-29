@@ -263,7 +263,6 @@ def apply_lora(module: torch.nn.Module, lora_config: LoRAConfig) -> int:
     """
     if any(isinstance(submodule, LoRALinear) for submodule in module.modules()):
         raise ValueError("the module already has LoRA layers; apply_lora adapts a module once")
-    module.requires_grad_(False)
     target_names = [
         name
         for name, _ in module.named_modules()
@@ -271,6 +270,7 @@ def apply_lora(module: torch.nn.Module, lora_config: LoRAConfig) -> int:
     ]
     if not target_names:
         raise ValueError(f"the module has no layer of target_modules={lora_config.target_modules}")
+    module.requires_grad_(False)
     for name in target_names:
         parent_name, _, child_name = name.rpartition(".")
         parent = module.get_submodule(parent_name)
