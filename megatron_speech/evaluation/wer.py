@@ -53,9 +53,6 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args()
     logging.basicConfig(level=logging.INFO)
 
-    # The features of one utterance take 3 ms on one CPU thread. With a thread per core, the
-    # threads wait for one another on a busy server, and the transcription took over 4 times longer.
-    torch.set_num_threads(1)
     normalize = RECIPES[args.recipe]().normalize_for_scoring
     processor = Qwen3ASRProcessor.from_pretrained(args.model)
     model = Qwen3ASRForConditionalGeneration.from_pretrained(args.model, dtype="auto").cuda().eval()
@@ -146,4 +143,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
+    # The features of one utterance take 3 ms on one CPU thread. With a thread per core, the
+    # threads wait for one another on a busy server, and the transcription took over 4 times longer.
+    torch.set_num_threads(1)
     main()
