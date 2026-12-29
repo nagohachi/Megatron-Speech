@@ -157,7 +157,7 @@ def test_audio_features_match_hf(
     tensor_parallel_size: int,
 ) -> None:
     """Check that the encoder and the projector give Hugging Face's audio features."""
-    encoder_config = build_speech_llm_config(HF_CONFIG, dtype, tensor_parallel_size).encoder
+    encoder_config = build_speech_llm_config(HF_CONFIG, dtype, tensor_parallel_size).encoder_config
     torch.manual_seed(1)
     mels = [torch.randn(encoder_config.num_mel_bins, length) for length in MEL_LENGTHS]
     encoder_inputs = Qwen3ASREncoderInputs.build(mels, encoder_config).to("cuda")
