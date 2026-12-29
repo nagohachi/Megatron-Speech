@@ -21,8 +21,8 @@ data:
 megatron:
   tensor-model-parallel-size: 1
   global-batch-size: 16
+  # The loss on dev-clean is lowest at step 300 (0.0463) and is 0.0465 at step 500.
   train-iters: 500
-  # With 1.0e-5, the loss on dev-clean rose from step 200 to the end of 2000 steps.
   lr: 1.0e-6
   min-lr: 1.0e-7
   lr-decay-style: cosine
