@@ -14,7 +14,7 @@ import yaml
 from megatron.training.models.base import ModelConfig
 from safetensors.torch import load_file
 from torch.distributed.checkpoint import FileSystemReader
-from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
+from transformers import Qwen3ASRForConditionalGeneration
 
 from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoderConfig
 from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMel
@@ -23,9 +23,10 @@ from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
 from megatron_speech.models.speech_llm import SpeechLLMConfig
 from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.recipes import SpeechLLMRecipe
-from tests.hf_audio_inputs import HF_MODEL, build_hf_audio_inputs
+from tests.hf_audio_inputs import build_hf_audio_inputs
 from tests.noise_shar import write_noise_shar
 from tests.numerical_error import TOLERANCES, WITH_DTYPES
+from tests.small_hf_checkpoint import save_small_hf_checkpoint
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +37,6 @@ pytestmark = [
     ),
 ]
 
-# Silencing the audio changes the loss of the small model by 3e-2 of it; with Hugging Face's
-# default of 0.02, by only 6e-7.
-INITIALIZER_RANGE = 0.3
 NUM_STEPS = 10
 NUM_ROWS_PER_STEP = 2
 # 0.5 s to 1.3 s of audio at 16 kHz.
@@ -48,36 +46,7 @@ UTTERANCE_LENGTHS = [8000 + 640 * index for index in range(20)]
 @pytest.fixture(name="hf_dir", scope="module")
 def build_hf_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Save a small Qwen3-ASR with random weights and the tokenizer of the released one."""
-    processor = AutoProcessor.from_pretrained(HF_MODEL)
-    hf_config = Qwen3ASRConfig(
-        audio_config={
-            "d_model": 32,
-            "encoder_layers": 1,
-            "encoder_attention_heads": 4,
-            "encoder_ffn_dim": 64,
-            "downsample_hidden_size": 8,
-            "output_dim": 64,
-            "initializer_range": INITIALIZER_RANGE,
-        },
-        text_config={
-            "vocab_size": 151936,
-            "hidden_size": 64,
-            "intermediate_size": 128,
-            "num_hidden_layers": 2,
-            "num_attention_heads": 4,
-            "num_key_value_heads": 2,
-            "head_dim": 16,
-            "max_position_embeddings": 1024,
-            "initializer_range": INITIALIZER_RANGE,
-        },
-        audio_token_id=processor.audio_token_id,
-        initializer_range=INITIALIZER_RANGE,
-    )
-    hf_dir = tmp_path_factory.mktemp("hf")
-    torch.manual_seed(0)
-    Qwen3ASRForConditionalGeneration(hf_config).save_pretrained(hf_dir)
-    processor.save_pretrained(hf_dir)
-    return hf_dir
+    return save_small_hf_checkpoint(tmp_path_factory.mktemp("hf"))
 
 
 @pytest.fixture(name="run_config", scope="module")
