@@ -105,6 +105,12 @@ def build_layer(config: TransformerConfig, layer_kind: str) -> TransformerLayer:
     return layer
 
 
+def build_full_input(config: TransformerConfig) -> torch.Tensor:
+    """Build the random fp32 ``[sequence, batch, hidden]`` input of a layer on the CPU."""
+    generator = torch.Generator().manual_seed(3)
+    return torch.randn(SEQUENCE_LENGTH, BATCH_SIZE, config.hidden_size, generator=generator)
+
+
 @pytest.fixture(name="reference_config")
 def build_reference_config(
     layer_kind: str, tensor_parallel_size: int, sequence_parallel: bool
@@ -205,8 +211,7 @@ def build_layer_input(
     """Build the fp32 ``[sequence, batch, hidden]`` input, split over TP with sequence
     parallelism."""
     config = reference_config
-    generator = torch.Generator().manual_seed(3)
-    full_input = torch.randn(SEQUENCE_LENGTH, BATCH_SIZE, config.hidden_size, generator=generator)
+    full_input = build_full_input(config)
     if config.sequence_parallel:
         tp_rank = parallel_state.get_tensor_model_parallel_rank()
         full_input = full_input.chunk(tensor_parallel_size)[tp_rank]
@@ -387,10 +392,7 @@ def test_new_adapters_give_base_output(
     new_lora_layer: TransformerLayer, plain_layer: TransformerLayer
 ) -> None:
     """Check that the layer gives the output of the layer without LoRA until B is trained."""
-    generator = torch.Generator().manual_seed(3)
-    layer_input = torch.randn(
-        SEQUENCE_LENGTH, BATCH_SIZE, plain_layer.config.hidden_size, generator=generator
-    ).cuda()
+    layer_input = build_full_input(plain_layer.config).cuda()
     output, _ = new_lora_layer(layer_input, attention_mask=None)
     base_output, _ = plain_layer(layer_input, attention_mask=None)
     assert torch.equal(output, base_output)
