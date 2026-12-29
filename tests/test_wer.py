@@ -128,7 +128,7 @@ def build_shar(
 
 
 @pytest.fixture(name="output_dir", scope="module")
-def run_wer_script(
+def build_wer_output(
     model_dir: Path, shar_dir: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> Path:
     """Run the script on the shards, with all waveforms in one batch; return its output."""
