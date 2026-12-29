@@ -54,4 +54,5 @@ megatron:
 - LLM の形（`num-layers`、`hidden-size` など）は checkpoint から決まるので、書かなくてよい。
 - `seq-length` の既定は `max_tokens_per_batch`、dropout の既定は 0 である。
 - `global-batch-size` は、1 step で使う行の数である。1 行には複数の発話が入る。
+- GPU メモリの使用量は、`max_tokens_per_batch` で変わる。Qwen3-ASR-1.7B の全パラメータを GPU 1 枚で学習すると、2048 では最大 42.0 GB を使い、4096 では 48 GB の GPU でメモリが足りなくなった。複数の GPU で学習すると、1 枚あたりの使用量は減る（2048 のとき、`tensor-model-parallel-size: 2` で 22.2 GB、data parallel の 2 枚で 30.4 GB）。
 - `micro-batch-size`（1）、`dataloader-type`（`external`）、`calculate-per-token-loss`（`true`）は変えられない。
