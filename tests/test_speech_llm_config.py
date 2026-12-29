@@ -17,6 +17,13 @@ def test_builds_components_of_model_section() -> None:
     assert config.encoder_config.d_model == MODEL_SECTION["encoder"]["d_model"]
     assert config.projector_config.output_size == MODEL_SECTION["projector"]["output_size"]
     assert config.audio_token_id == MODEL_SECTION["audio_token_id"]
+    assert config.frozen_components == ()
+
+
+def test_builds_frozen_components() -> None:
+    """Check that the config takes the components that ``model.frozen_components`` names."""
+    config = SpeechLLMConfig.build(LLM_CONFIG, {**MODEL_SECTION, "frozen_components": ["encoder"]})
+    assert config.frozen_components == ("encoder",)
 
 
 @pytest.mark.parametrize(
@@ -26,8 +33,20 @@ def test_builds_components_of_model_section() -> None:
         ({**MODEL_SECTION, "projector": "mlp"}, r"model\.projector must be a mapping"),
         ({**MODEL_SECTION, "audio_token_id": None}, r"model\.audio_token_id must be an int"),
         ({**MODEL_SECTION, "audio_token_id": True}, r"model\.audio_token_id must be an int"),
+        (
+            {**MODEL_SECTION, "frozen_components": "encoder"},
+            r"model\.frozen_components must be a list",
+        ),
+        ({**MODEL_SECTION, "frozen_components": [1]}, r"model\.frozen_components must be a list"),
     ],
-    ids=["no-encoder", "projector-name", "no-audio-token", "bool-audio-token"],
+    ids=[
+        "no-encoder",
+        "projector-name",
+        "no-audio-token",
+        "bool-audio-token",
+        "frozen-name",
+        "frozen-number",
+    ],
 )
 def test_rejects_invalid_model_section(model_section: ConfigDict, message: str) -> None:
     """Check that a model section without the settings of the components raises ValueError."""
