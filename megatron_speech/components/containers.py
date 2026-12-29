@@ -10,7 +10,7 @@ class _ShardedContainerMixin(torch.nn.Module):
         self,
         prefix: str = "",
         sharded_offsets: tuple[tuple[int, int, int], ...] = (),
-        metadata: dict[str, torch.distributed.ProcessGroup] | None = None,
+        metadata: dict[str, torch.distributed.ProcessGroup | bool | str] | None = None,
     ) -> ShardedStateDict:
         """Build the sharded state dict of every layer, so that each rank's part is saved."""
         sharded_state_dict = {}
