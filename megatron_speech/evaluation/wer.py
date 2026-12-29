@@ -22,29 +22,35 @@ def main(argv: list[str] | None = None) -> None:
     ``wer.json`` (the WER and the counts behind it) and ``utterances.jsonl`` (the reference and
     the hypothesis of each utterance) are written to ``output_dir``.
     """
-    parser = argparse.ArgumentParser(
-        description="Measure the word error rate of a Qwen3-ASR model in the Hugging Face format. "
-        "The model is run in the dtype and with the generation config of its checkpoint."
-    )
-    parser.add_argument("recipe", choices=sorted(RECIPES), help="name of the corpus recipe")
-    parser.add_argument("model", help="Hugging Face model id or checkpoint directory")
-    parser.add_argument("shar_dir", type=Path, help="directory of the lhotse Shar shards")
-    parser.add_argument("output_dir", type=Path)
-    parser.add_argument(
-        "--language",
-        help="language that is forced, such as English; by default, it is detected by the model",
-    )
-    parser.add_argument(
-        "--max-batch-duration",
-        type=float,
-        default=400.0,
-        help="limit of the seconds of audio in a batch, counted with the padding",
-    )
-    args = parser.parse_args(argv)
-    if args.max_batch_duration <= 0:
-        parser.error(f"--max-batch-duration must be positive, got {args.max_batch_duration}")
-    if not any(args.shar_dir.glob("cuts.*.jsonl.gz")):
-        parser.error(f"shar_dir has no Shar shards: {args.shar_dir}")
+
+    def parse_args() -> argparse.Namespace:
+        """Parse ``argv`` and check that the shards exist before the model is loaded."""
+        parser = argparse.ArgumentParser(
+            description="Measure the word error rate of a Qwen3-ASR model in the Hugging Face format. "
+            "The model is run in the dtype and with the generation config of its checkpoint."
+        )
+        parser.add_argument("recipe", choices=sorted(RECIPES), help="name of the corpus recipe")
+        parser.add_argument("model", help="Hugging Face model id or checkpoint directory")
+        parser.add_argument("shar_dir", type=Path, help="directory of the lhotse Shar shards")
+        parser.add_argument("output_dir", type=Path)
+        parser.add_argument(
+            "--language",
+            help="language that is forced, such as English; by default, it is detected by the model",
+        )
+        parser.add_argument(
+            "--max-batch-duration",
+            type=float,
+            default=400.0,
+            help="limit of the seconds of audio in a batch, counted with the padding",
+        )
+        args = parser.parse_args(argv)
+        if args.max_batch_duration <= 0:
+            parser.error(f"--max-batch-duration must be positive, got {args.max_batch_duration}")
+        if not any(args.shar_dir.glob("cuts.*.jsonl.gz")):
+            parser.error(f"shar_dir has no Shar shards: {args.shar_dir}")
+        return args
+
+    args = parse_args()
     logging.basicConfig(level=logging.INFO)
 
     # The features of one utterance take 3 ms on one CPU thread. With a thread per core, the
@@ -107,6 +113,14 @@ def main(argv: list[str] | None = None) -> None:
             "transcription_seconds": transcription_seconds,
         }
 
+    def write_results() -> None:
+        """Write ``summary`` and ``utterances`` to the output directory."""
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        (args.output_dir / "wer.json").write_text(json.dumps(summary, indent=2) + "\n")
+        with open(args.output_dir / "utterances.jsonl", "w") as utterances_file:
+            for utterance in utterances:
+                utterances_file.write(json.dumps(utterance, ensure_ascii=False) + "\n")
+
     # Sorted by duration, the utterances of a batch have little padding.
     cuts = CutSet.from_shar(in_dir=args.shar_dir).to_eager().sort_by_duration()
     utterances = []
@@ -127,11 +141,7 @@ def main(argv: list[str] | None = None) -> None:
     transcription_seconds = time.perf_counter() - start_time
 
     summary = calc_summary()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    (args.output_dir / "wer.json").write_text(json.dumps(summary, indent=2) + "\n")
-    with open(args.output_dir / "utterances.jsonl", "w") as utterances_file:
-        for utterance in utterances:
-            utterances_file.write(json.dumps(utterance, ensure_ascii=False) + "\n")
+    write_results()
     logger.info("WER of %s on %s: %.2f%%", args.model, args.shar_dir, 100 * summary["wer"])
 
 
