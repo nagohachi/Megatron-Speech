@@ -48,9 +48,8 @@ pytestmark = [
 ]
 logger = logging.getLogger(__name__)
 
-BRIDGE = MappingBridge(
-    Qwen3ASRConfigReader(Qwen3ASRConfig.from_pretrained(HF_MODEL)).build_mappings()
-)
+HF_CONFIG = Qwen3ASRConfig.from_pretrained(HF_MODEL)
+BRIDGE = MappingBridge(Qwen3ASRConfigReader(HF_CONFIG).build_mappings())
 PROCESSOR = AutoProcessor.from_pretrained(HF_MODEL)
 # 10 s of audio has 130 encoder frames, which the encoder attends in two windows.
 UTTERANCE_LENGTHS = {**WAVEFORM_LENGTHS, "longer-than-a-window": 160000}
@@ -177,9 +176,7 @@ def build_model(
     """Build the speech LLM of the released Qwen3-ASR with its weights, after ``reference``."""
     # Free the model of the previous dtype, which DistributedDataParallel's hooks hold in a cycle.
     gc.collect()
-    config = build_speech_llm_config(
-        Qwen3ASRConfig.from_pretrained(HF_MODEL), dtype, tensor_parallel_size
-    )
+    config = build_speech_llm_config(HF_CONFIG, dtype, tensor_parallel_size)
     config.pre_wrap_hooks.append(partial(BRIDGE.load_weights_hf_to_megatron, hf_pretrained))
     # As in training, Megatron's DistributedDataParallel accumulates the gradients in fp32.
     [model] = SpeechLLMBuilder(config).build_distributed_models(
