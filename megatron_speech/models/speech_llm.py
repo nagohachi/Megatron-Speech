@@ -24,6 +24,8 @@ from megatron_speech.training.config import ConfigDict
 # checkpoints, contain them: modality_submodules.audio.encoders.encoder.*.
 AUDIO_MODALITY = "audio"
 ENCODER_NAME = "encoder"
+# Components that SpeechLLMConfig.frozen_components can name.
+COMPONENT_NAMES = ("encoder", "projector", "language_model")
 
 
 @dataclass(kw_only=True)
@@ -31,6 +33,8 @@ class SpeechLLMConfig(ModelConfig):
     """Shape of the speech LLM: the LLM, the audio encoder and the projector between them.
 
     Each ``audio_token_id`` in the LLM's input takes one projected encoder frame, in order.
+    The parameters of the components in ``frozen_components``, from ``COMPONENT_NAMES``, are not
+    trained.
 
     Megatron's training loop builds the model from this config with ``SpeechLLMBuilder``. A
     function in ``pre_wrap_hooks``, such as one that loads Hugging Face weights, runs on the
@@ -42,6 +46,7 @@ class SpeechLLMConfig(ModelConfig):
     encoder_config: EncoderConfig
     projector_config: ProjectorConfig
     audio_token_id: int
+    frozen_components: tuple[str, ...] = ()
 
     @property
     def transformer(self) -> TransformerConfig:
@@ -63,14 +68,14 @@ class SpeechLLMConfig(ModelConfig):
             The LLM, as Megatron builds it from its arguments.
         model_section
             ``model`` of the run config: the sections of the encoder and the projector, each
-            with its ``type``, and ``audio_token_id``.
+            with its ``type``, ``audio_token_id``, and optionally ``frozen_components``.
 
         Raises
         ------
         ValueError
             When ``model.encoder`` or ``model.projector`` is not a mapping, when
-            ``model.audio_token_id`` is not an int, or when ``ENCODERS`` or ``PROJECTORS``
-            rejects a component's section.
+            ``model.audio_token_id`` is not an int, when ``model.frozen_components`` is not a
+            list of strings, or when ``ENCODERS`` or ``PROJECTORS`` rejects a component's section.
         """
         for key in ("encoder", "projector"):
             if not isinstance(model_section.get(key), dict):
@@ -78,18 +83,29 @@ class SpeechLLMConfig(ModelConfig):
         audio_token_id = model_section.get("audio_token_id")
         if isinstance(audio_token_id, bool) or not isinstance(audio_token_id, int):
             raise ValueError(f"model.audio_token_id must be an int, got {audio_token_id!r}")
+        frozen_components = model_section.get("frozen_components", [])
+        if not isinstance(frozen_components, list) or not all(
+            isinstance(name, str) for name in frozen_components
+        ):
+            raise ValueError(
+                "model.frozen_components must be a list of component names, "
+                f"got {frozen_components!r}"
+            )
         return cls(
             llm_config=llm_config,
             encoder_config=ENCODERS.build_config(model_section["encoder"]),
             projector_config=PROJECTORS.build_config(model_section["projector"]),
             audio_token_id=audio_token_id,
+            frozen_components=tuple(frozen_components),
         )
 
 
 def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollection) -> MimoModel:
     """Build the speech LLM as a ``MimoModel`` that holds every module on every rank.
 
-    The encoder and the projector take the tensor parallelism and precision of the LLM.
+    The encoder and the projector take the tensor parallelism and precision of the LLM. The
+    parameters of ``config.frozen_components`` do not require gradients, so Megatron's
+    DistributedDataParallel and optimizer leave them out.
     """
     llm_config = config.llm_config
     transformer_config = llm_config.transformer
@@ -129,6 +145,17 @@ def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollect
             raise ValueError(
                 f"audio_token_id={config.audio_token_id} is outside the vocabulary of "
                 f"llm_config.vocab_size={llm_config.vocab_size} tokens"
+            )
+        unknown_components = set(config.frozen_components) - set(COMPONENT_NAMES)
+        if unknown_components:
+            raise ValueError(
+                f"frozen_components={config.frozen_components} has {sorted(unknown_components)}, "
+                f"which are not in {COMPONENT_NAMES}"
+            )
+        if set(config.frozen_components) == set(COMPONENT_NAMES):
+            raise ValueError(
+                f"frozen_components={config.frozen_components} freezes every component, "
+                "which leaves no parameter to train"
             )
 
     def build_audio_spec() -> ModuleSpec:
@@ -193,7 +220,16 @@ def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollect
         special_token_ids={AUDIO_MODALITY: config.audio_token_id},
         kv_format="thd",
     )
-    return MimoModel(mimo_config, cp_group=pg_collection.cp, tp_group=pg_collection.tp)
+    model = MimoModel(mimo_config, cp_group=pg_collection.cp, tp_group=pg_collection.tp)
+    audio_submodules = model.modality_submodules[AUDIO_MODALITY]
+    component_modules = {
+        "encoder": audio_submodules.encoders,
+        "projector": audio_submodules.input_projections,
+        "language_model": model.language_model,
+    }
+    for name in config.frozen_components:
+        component_modules[name].requires_grad_(False)
+    return model
 
 
 class SpeechLLMBuilder(GPTModelBuilder):
