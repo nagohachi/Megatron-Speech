@@ -1,16 +1,20 @@
+import random
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 from itertools import islice
 from pathlib import Path
+from typing import Self
 
 from lhotse import CutSet
 from lhotse.dataset import IterableDatasetWrapper, make_worker_init_fn
 from megatron.core import parallel_state
+from megatron.training import get_train_state
 from torch.utils.data import DataLoader
 
 from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
 from megatron_speech.data.packing import PackedAudioTextBatch
 from megatron_speech.data.sampling import TokenBucketingConfig, build_token_bucketing_sampler
+from megatron_speech.training.config import ConfigDict
 
 
 @dataclass
@@ -19,9 +23,9 @@ class AudioTextDataConfig:
 
     # Directories of lhotse Shar shards.
     train_shar_dirs: list[Path]
-    # Without directories, there is no validation.
-    valid_shar_dirs: list[Path]
     token_bucketing_config: TokenBucketingConfig
+    # Without directories, there is no validation.
+    valid_shar_dirs: list[Path] = field(default_factory=list)
     # Number of worker processes on each rank, in which the train micro-batches are sampled,
     # loaded and packed.
     num_workers: int = 1
@@ -30,6 +34,57 @@ class AudioTextDataConfig:
         """Check that the train micro-batches are made outside the training process."""
         if self.num_workers < 1:
             raise ValueError(f"num_workers must be at least 1, got {self.num_workers}")
+
+    @classmethod
+    def build(cls, data_section: ConfigDict) -> Self:
+        """Build the config from the ``data`` section of a run config.
+
+        Parameters
+        ----------
+        data_section
+            The fields of this class: ``train_shar_dirs`` and ``valid_shar_dirs`` as lists of
+            paths, the latter optional, and ``token_bucketing_config`` as a mapping of the fields
+            of ``TokenBucketingConfig``.
+
+        Raises
+        ------
+        ValueError
+            When a setting is unknown, missing or of the wrong kind; the message names it.
+        """
+
+        def check_keys(name: str, section: ConfigDict, config_class: type) -> None:
+            """Raise ValueError if ``section`` has unknown keys or lacks needed ones."""
+            config_fields = fields(config_class)
+            unknown_keys = sorted(
+                set(section) - {config_field.name for config_field in config_fields}
+            )
+            if unknown_keys:
+                raise ValueError(f"{name} has no settings {unknown_keys}")
+            missing_keys = [
+                config_field.name
+                for config_field in config_fields
+                if config_field.default is MISSING
+                and config_field.default_factory is MISSING
+                and config_field.name not in section
+            ]
+            if missing_keys:
+                raise ValueError(f"{name} needs the settings {missing_keys}")
+
+        section = dict(data_section)
+        check_keys("data", section, cls)
+        for key in {"train_shar_dirs", "valid_shar_dirs"} & section.keys():
+            shar_dirs = section[key]
+            if not isinstance(shar_dirs, list) or not all(isinstance(d, str) for d in shar_dirs):
+                raise ValueError(f"data.{key} must be a list of paths, got {shar_dirs!r}")
+            section[key] = [Path(shar_dir) for shar_dir in shar_dirs]
+        bucketing_section = section["token_bucketing_config"]
+        if not isinstance(bucketing_section, dict):
+            raise ValueError(
+                f"data.token_bucketing_config must be a mapping, got {bucketing_section!r}"
+            )
+        check_keys("data.token_bucketing_config", bucketing_section, TokenBucketingConfig)
+        section["token_bucketing_config"] = TokenBucketingConfig(**bucketing_section)
+        return cls(**section)
 
 
 def _list_shar_fields(shar_dirs: list[Path]) -> dict[str, list[Path]]:
@@ -88,16 +143,39 @@ class AudioTextDatasetsProvider:
         self.pad_to_multiple = pad_to_multiple
         self.num_microbatches_per_evaluation = num_microbatches_per_evaluation
 
-    def build_train_loader(self, data_parallel_rank: int, data_parallel_size: int) -> DataLoader:
+    def build_train_loader(
+        self, data_parallel_rank: int, data_parallel_size: int, num_consumed_rows: int
+    ) -> DataLoader:
         """Build the loader of the train micro-batches of ``data_parallel_rank``, without an end.
 
         The sampler runs in the workers, so that the shards are read outside the training
         process. The training data are not divided among the data parallel ranks: in each
         worker of each rank, all shards are read over and over, each time in an order drawn from
-        the seed, the data parallel rank and the worker. The ranks of one data parallel group
-        read in the same order.
+        the seed, the consumed rows, the data parallel rank and the worker.
+
+        Parameters
+        ----------
+        data_parallel_rank
+            Rank that the micro-batches are for. The ranks of one data parallel group pass the
+            same one and are given the same micro-batches.
+        data_parallel_size
+            Number of data parallel ranks.
+        num_consumed_rows
+            Number of rows that all ranks were trained on before this run, 0 for a new training.
+            With it, a resumed training reads the data in a new order, instead of training again
+            on the utterances that it started with.
+
+        Returns
+        -------
+        DataLoader
+            Loader of the micro-batches, each of one packed row.
         """
-        token_bucketing_config = self.data_config.token_bucketing_config
+        # Not a sum: lhotse adds 100 per worker and 100000 per rank to the seed, so a sum could
+        # give one worker the order of the shards that another worker had before.
+        seed = random.Random(
+            f"{self.data_config.token_bucketing_config.seed} {num_consumed_rows}"
+        ).getrandbits(31)
+        token_bucketing_config = replace(self.data_config.token_bucketing_config, seed=seed)
         fields = _list_shar_fields(self.data_config.train_shar_dirs)
         dataset = AudioTextDataset(self.example_builder, self.pad_to_multiple)
         sampler = build_token_bucketing_sampler(
@@ -180,7 +258,11 @@ class AudioTextDatasetsProvider:
         """
         data_parallel_rank = parallel_state.get_data_parallel_rank()
         data_parallel_size = parallel_state.get_data_parallel_world_size()
-        train_iterator = iter(self.build_train_loader(data_parallel_rank, data_parallel_size))
+        train_iterator = iter(
+            self.build_train_loader(
+                data_parallel_rank, data_parallel_size, get_train_state().consumed_train_samples
+            )
+        )
         if not self.data_config.valid_shar_dirs:
             return train_iterator, None, None
         valid_loader = self.build_valid_loader(data_parallel_rank, data_parallel_size)
