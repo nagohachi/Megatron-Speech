@@ -29,6 +29,10 @@ CUDA_VISIBLE_DEVICES=0,1 apptainer/run.sh python -m torch.distributed.run --npro
 
 学習のデータを lhotse Shar の形式で用意する手順は [docs/data.md](docs/data.md) にある。
 
+## HF との学習の比較
+
+Megatron の学習が HF の学習と同じ結果になるかを確かめる手順は [docs/training_comparison.md](docs/training_comparison.md) にある。
+
 ## HF 形式への書き出し
 
 学習したモデルを HF 形式で保存する手順は [docs/export.md](docs/export.md) にある。

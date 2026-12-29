@@ -23,7 +23,7 @@ from megatron.training.argument_utils import (
     pretrain_cfg_container_from_args,
 )
 from megatron.training.arguments import parse_and_validate_args
-from megatron.training.config import DataConfig
+from megatron.training.config import DataConfig, PretrainConfigContainer
 from megatron.training.global_vars import get_run_config, set_run_config
 from megatron.training.models.base import ModelConfig
 from torch.utils.data import Dataset
@@ -118,8 +118,8 @@ class Recipe:
         return {}
 
     # -- driver ------------------------------------------------------------------------------
-    def run(self) -> None:
-        """Parse Megatron's args, build the pretrain config and run Megatron's training loop."""
+    def build_pretrain_config(self) -> PretrainConfigContainer:
+        """Parse Megatron's args, build the pretrain config and register both with Megatron."""
         # parse_and_validate_args reads sys.argv and registers the result for get_args().
         saved_argv = sys.argv
         sys.argv = [saved_argv[0], *build_megatron_argv(self.build_megatron_arg_dict())]
@@ -132,6 +132,12 @@ class Recipe:
             args, self.build_model_config(args), data_cfg=self.build_data_config(args)
         )
         set_run_config(pretrain_config)
+        return pretrain_config
+
+    def run(self) -> None:
+        """Build the pretrain config and run Megatron's training loop."""
+        # Megatron's run config, which the hooks below read, is registered here.
+        pretrain_config = self.build_pretrain_config()
         pretrain(
             pretrain_config,
             self.get_datasets_provider(),
@@ -308,7 +314,7 @@ class SpeechLLMRecipe(Recipe):
             }
         )
 
-    def get_datasets_provider(self) -> DatasetsProvider:
+    def get_datasets_provider(self) -> AudioTextDatasetsProvider:
         """Return the provider of the packed rows of the Shar shards that ``data`` names."""
         run_config = get_run_config()
         transformer_config = run_config.model.transformer
