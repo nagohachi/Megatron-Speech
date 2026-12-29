@@ -1,5 +1,5 @@
 from collections.abc import Iterable, Iterator
-from dataclasses import MISSING, dataclass, fields, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 from itertools import islice
 from pathlib import Path
 from typing import Self
@@ -21,9 +21,9 @@ class AudioTextDataConfig:
 
     # Directories of lhotse Shar shards.
     train_shar_dirs: list[Path]
-    # Without directories, there is no validation.
-    valid_shar_dirs: list[Path]
     token_bucketing_config: TokenBucketingConfig
+    # Without directories, there is no validation.
+    valid_shar_dirs: list[Path] = field(default_factory=list)
     # Number of worker processes on each rank, in which the train micro-batches are sampled,
     # loaded and packed.
     num_workers: int = 1
@@ -53,22 +53,24 @@ class AudioTextDataConfig:
         def check_keys(name: str, section: ConfigDict, config_class: type) -> None:
             """Raise ValueError if ``section`` has unknown keys or lacks needed ones."""
             config_fields = fields(config_class)
-            unknown_keys = sorted(set(section) - {field.name for field in config_fields})
+            unknown_keys = sorted(
+                set(section) - {config_field.name for config_field in config_fields}
+            )
             if unknown_keys:
                 raise ValueError(f"{name} has no settings {unknown_keys}")
             missing_keys = [
-                field.name
-                for field in config_fields
-                if field.default is MISSING
-                and field.default_factory is MISSING
-                and field.name not in section
+                config_field.name
+                for config_field in config_fields
+                if config_field.default is MISSING
+                and config_field.default_factory is MISSING
+                and config_field.name not in section
             ]
             if missing_keys:
                 raise ValueError(f"{name} needs the settings {missing_keys}")
 
-        section = {"valid_shar_dirs": [], **data_section}
+        section = dict(data_section)
         check_keys("data", section, cls)
-        for key in ("train_shar_dirs", "valid_shar_dirs"):
+        for key in {"train_shar_dirs", "valid_shar_dirs"} & section.keys():
             shar_dirs = section[key]
             if not isinstance(shar_dirs, list) or not all(isinstance(d, str) for d in shar_dirs):
                 raise ValueError(f"data.{key} must be a list of paths, got {shar_dirs!r}")

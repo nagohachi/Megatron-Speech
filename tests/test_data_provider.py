@@ -215,7 +215,7 @@ def test_evaluations_reject_empty_data(provider: AudioTextDatasetsProvider) -> N
 )
 def test_provider_rejects_impossible_settings(shar_dir: Path, setting: str, value: int) -> None:
     """Check that an impossible padding or evaluation setting is rejected with its name."""
-    data_config = AudioTextDataConfig([shar_dir], [shar_dir], TOKEN_BUCKETING_CONFIG)
+    data_config = AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, [shar_dir])
     settings = {"pad_to_multiple": PAD_TO_MULTIPLE, "num_microbatches_per_evaluation": 3}
     with pytest.raises(ValueError, match=setting):
         AudioTextDatasetsProvider(data_config, CharExampleBuilder(), **{**settings, setting: value})
@@ -223,19 +223,19 @@ def test_provider_rejects_impossible_settings(shar_dir: Path, setting: str, valu
 
 def test_provider_without_validation_data_needs_no_evaluations(shar_dir: Path) -> None:
     """Check that without validation data, no micro-batches of an evaluation are needed."""
-    data_config = AudioTextDataConfig([shar_dir], [], TOKEN_BUCKETING_CONFIG)
+    data_config = AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG)
     AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
 
 
 def test_data_config_rejects_no_workers(shar_dir: Path) -> None:
     """Check that training without workers, which would sample in the training process, fails."""
     with pytest.raises(ValueError, match="num_workers"):
-        AudioTextDataConfig([shar_dir], [], TOKEN_BUCKETING_CONFIG, num_workers=0)
+        AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, num_workers=0)
 
 
 def test_loader_rejects_directories_without_shards(tmp_path: Path) -> None:
     """Check that directories without Shar shards are rejected with their paths."""
-    data_config = AudioTextDataConfig([tmp_path], [], TOKEN_BUCKETING_CONFIG)
+    data_config = AudioTextDataConfig([tmp_path], TOKEN_BUCKETING_CONFIG)
     provider = AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
     with pytest.raises(ValueError, match=re.escape(str(tmp_path))):
         provider.build_train_loader(0, 1)
