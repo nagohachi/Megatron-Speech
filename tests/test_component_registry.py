@@ -21,7 +21,9 @@ def test_returns_module_class_of_config() -> None:
 
 
 @pytest.mark.parametrize(
-    "section", [{"input_size": 32}, {"type": "qformer", "input_size": 32}], ids=["none", "unknown"]
+    "section",
+    [{"input_size": 32}, {"type": "qformer", "input_size": 32}, {"type": ["mlp"]}],
+    ids=["none", "unknown", "list"],
 )
 def test_rejects_section_without_registered_type(section: ConfigDict) -> None:
     """Check that a section without a registered ``type`` raises ValueError that names it."""

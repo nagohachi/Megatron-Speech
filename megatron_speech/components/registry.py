@@ -40,7 +40,8 @@ class ComponentRegistry[ConfigT]:
         """Build the config of the type that ``section["type"]`` names, from the other keys."""
         section = dict(section)
         type_name = section.pop("type", None)
-        if type_name not in self.types:
+        # A list or a mapping, which YAML can give, cannot be looked up in the dict.
+        if not isinstance(type_name, str) or type_name not in self.types:
             raise ValueError(
                 f"model.{self.kind}.type must be one of {sorted(self.types)}, got {type_name!r}"
             )
