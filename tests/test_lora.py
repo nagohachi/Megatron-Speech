@@ -25,7 +25,8 @@ SEQUENCE_LENGTH = 8
 BATCH_SIZE = 2
 # Transformer layers of the two kinds that LoRA adapts in the speech LLM: the LLM's, with
 # RMSNorm, grouped query attention and a gated MLP without biases, and the encoder's, with
-# LayerNorm, bidirectional attention and an MLP with biases.
+# LayerNorm, bidirectional attention and an MLP with biases. The encoder's LayerNorm is
+# zero-centered, so that the test covers both ways that LoRA reads a norm weight.
 WITH_LAYER_KINDS = pytest.mark.parametrize("layer_kind", ["llm", "encoder"])
 WITH_SEQUENCE_PARALLEL = pytest.mark.parametrize(
     "sequence_parallel", [False, True], ids=["no-sp", "sp"]
@@ -66,7 +67,11 @@ def build_transformer_config(
             "add_bias_linear": False,
         }
     else:
-        kind_settings = {"normalization": "LayerNorm", "add_bias_linear": True}
+        kind_settings = {
+            "normalization": "LayerNorm",
+            "layernorm_zero_centered_gamma": True,
+            "add_bias_linear": True,
+        }
     return TransformerConfig(
         num_layers=1,
         hidden_size=64,
@@ -84,13 +89,24 @@ def build_transformer_config(
 
 
 def build_layer(config: TransformerConfig, layer_kind: str) -> TransformerLayer:
-    """Build a transformer layer with Megatron's Transformer Engine spec and random weights."""
+    """Build a transformer layer with Megatron's Transformer Engine spec and random weights.
+
+    The norm weights and biases are random too, as Megatron initializes them to constants that
+    would hide their use in LoRA's norm.
+    """
     torch.manual_seed(0)
     model_parallel_cuda_manual_seed(0)
     layer_spec = get_gpt_layer_with_transformer_engine_spec()
     if layer_kind == "encoder":
         layer_spec.submodules.self_attention.params["attn_mask_type"] = AttnMaskType.no_mask
-    return build_module(layer_spec, config=config, layer_number=1).cuda()
+    layer = build_module(layer_spec, config=config, layer_number=1).cuda()
+    with torch.no_grad():
+        for name, param in layer.named_parameters():
+            if name.endswith("layer_norm_weight"):
+                param.normal_(0.0 if config.layernorm_zero_centered_gamma else 1.0, 0.1)
+            elif name.endswith("layer_norm_bias"):
+                param.normal_(0.0, 0.1)
+    return layer
 
 
 @pytest.fixture(name="reference_config")
