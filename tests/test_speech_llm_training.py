@@ -87,8 +87,8 @@ def build_training_command(
         "megatron": {
             "global-batch-size": 2,
             "lr": 1.0e-2,
-            # Megatron resumes only with the learning rate schedule of the checkpoint.
-            "lr-decay-iters": NUM_STEPS + 2,
+            # The resumed run has more steps, which Megatron refuses without this flag.
+            "override-opt-param-scheduler": True,
             "bf16": True,
             "log-interval": 1,
             "eval-interval": 5,
