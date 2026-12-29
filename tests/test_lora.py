@@ -376,30 +376,34 @@ def test_adapter_gradients_match_merged_weights(
     assert errors[largest_error_name] < TOLERANCES[dtype], errors
 
 
-@pytest.fixture(name="new_lora_layer")
-def build_new_lora_layer(layer_kind: str, tensor_parallel_size: int) -> TransformerLayer:
-    """Build an fp32 layer and apply LoRA to it as training does."""
-    layer = build_layer(
+@pytest.fixture(name="plain_layer")
+def build_plain_layer(layer_kind: str, tensor_parallel_size: int) -> TransformerLayer:
+    """Build an fp32 layer without LoRA and without sequence parallelism."""
+    return build_layer(
         build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
         layer_kind,
     )
+
+
+@pytest.fixture(name="new_lora_layer")
+def build_new_lora_layer(plain_layer: TransformerLayer, layer_kind: str) -> TransformerLayer:
+    """Build a layer like ``plain_layer`` and apply LoRA to it as training does."""
+    layer = build_layer(plain_layer.config, layer_kind)
     assert apply_lora(layer, LORA_CONFIG) == len(LORA_TARGET_MODULES)
     return layer
 
 
 @WITH_LAYER_KINDS
 def test_new_adapters_give_base_output(
-    new_lora_layer: TransformerLayer, layer_kind: str, tensor_parallel_size: int
+    new_lora_layer: TransformerLayer, plain_layer: TransformerLayer
 ) -> None:
     """Check that the layer gives the output of the layer without LoRA until B is trained."""
-    layer = build_layer(
-        build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
-        layer_kind,
-    )
     generator = torch.Generator().manual_seed(3)
-    layer_input = torch.randn(SEQUENCE_LENGTH, BATCH_SIZE, 64, generator=generator).cuda()
+    layer_input = torch.randn(
+        SEQUENCE_LENGTH, BATCH_SIZE, plain_layer.config.hidden_size, generator=generator
+    ).cuda()
     output, _ = new_lora_layer(layer_input, attention_mask=None)
-    base_output, _ = layer(layer_input, attention_mask=None)
+    base_output, _ = plain_layer(layer_input, attention_mask=None)
     assert torch.equal(output, base_output)
 
 
@@ -433,7 +437,7 @@ def test_whole_adapter_parameters_match_over_tensor_parallel_ranks(
 
 @WITH_LAYER_KINDS
 def test_checkpoint_restores_adapters(
-    new_lora_layer: TransformerLayer, layer_kind: str, tensor_parallel_size: int
+    new_lora_layer: TransformerLayer, plain_layer: TransformerLayer
 ) -> None:
     """Check that Megatron's distributed checkpoint saves A and B and loads them back."""
     tp_rank = parallel_state.get_tensor_model_parallel_rank()
@@ -448,10 +452,7 @@ def test_checkpoint_restores_adapters(
     torch.distributed.broadcast_object_list(checkpoint_dirs)
     checkpoint_dir = Path(checkpoint_dirs[0])
     dist_checkpointing.save(new_lora_layer.sharded_state_dict(), checkpoint_dir)
-    loaded_layer = build_layer(
-        build_transformer_config(layer_kind, torch.float32, tensor_parallel_size, False),
-        layer_kind,
-    )
+    loaded_layer = plain_layer
     apply_lora(loaded_layer, LORA_CONFIG)
     loaded_layer.load_state_dict(
         dist_checkpointing.load(loaded_layer.sharded_state_dict(), checkpoint_dir)
