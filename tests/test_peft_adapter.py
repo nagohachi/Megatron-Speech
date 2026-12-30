@@ -20,7 +20,7 @@ from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_region
 from megatron.core.utils import unwrap_model
 from peft import PeftModel
-from safetensors.torch import load_file
+from safetensors.torch import load_file, save_file
 from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
 
 from megatron_speech.components.encoders.qwen3_asr import (
@@ -382,6 +382,31 @@ def test_load_rejects_other_scale(
     config_path = changed_dir / "adapter_config.json"
     config_path.write_text(json.dumps(json.loads(config_path.read_text()) | changed_settings))
     with pytest.raises(ValueError, match=message):
+        converter.load_adapter(unwrap_model(model), changed_dir)
+
+
+def test_load_rejects_other_rank(
+    model: DistributedDataParallel,
+    converter: PeftAdapterConverter,
+    adapter_dir: Path,
+    tmp_path: Path,
+) -> None:
+    """Check that an adapter with the model's scale but a smaller rank in the LLM is not loaded."""
+    changed_dir = tmp_path / "changed"
+    shutil.copytree(adapter_dir, changed_dir)
+    r = ENCODER_LORA_CONFIG.r  # the encoder's rank stays
+    weights_path = changed_dir / "adapter_model.safetensors"
+    weights = {
+        name: (weight[:r] if ".lora_A." in name else weight[:, :r]).contiguous()
+        for name, weight in load_file(weights_path).items()
+    }
+    save_file(weights, weights_path)
+    config_path = changed_dir / "adapter_config.json"
+    lora_alpha = LLM_LORA_CONFIG.lora_alpha * r / LLM_LORA_CONFIG.r
+    config_path.write_text(
+        json.dumps(json.loads(config_path.read_text()) | {"lora_alpha": lora_alpha})
+    )
+    with pytest.raises(ValueError, match=r"has r=2 and lora_alpha=4.0 in .*, but r=4 "):
         converter.load_adapter(unwrap_model(model), changed_dir)
 
 
