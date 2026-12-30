@@ -78,8 +78,12 @@ class PeftAdapterConverter:
                 r=default_rank,
                 lora_alpha=default_alpha,
                 target_modules=list(lora_ranks),
-                rank_pattern={name: r for name, r in lora_ranks.items() if r != default_rank},
-                alpha_pattern={name: a for name, a in lora_alphas.items() if a != default_alpha},
+                rank_pattern={
+                    name: rank for name, rank in lora_ranks.items() if rank != default_rank
+                },
+                alpha_pattern={
+                    name: alpha for name, alpha in lora_alphas.items() if alpha != default_alpha
+                },
                 inference_mode=True,
             )
 
@@ -140,13 +144,16 @@ class PeftAdapterConverter:
                 )
             for layer, hf_names in hf_layer_names.items():
                 for hf_name in hf_names:
-                    r = len(weights[f"{WEIGHT_NAME_PREFIX}{hf_name}.lora_A.weight"])
+                    adapter_rank = len(weights[f"{WEIGHT_NAME_PREFIX}{hf_name}.lora_A.weight"])
                     alpha_key = get_pattern_key(peft_config.alpha_pattern, hf_name)
-                    alpha = peft_config.alpha_pattern.get(alpha_key, peft_config.lora_alpha)
-                    if r != layer.r or not math.isclose(alpha / r, layer.scale):
+                    adapter_alpha = peft_config.alpha_pattern.get(alpha_key, peft_config.lora_alpha)
+                    if adapter_rank != layer.r or not math.isclose(
+                        adapter_alpha / adapter_rank, layer.scale
+                    ):
                         raise ValueError(
-                            f"{hf_name} has r={r} and lora_alpha={alpha} in the adapter {path}, "
-                            f"but r={layer.r} and lora_alpha={layer.scale * layer.r} in the model"
+                            f"{hf_name} has r={adapter_rank} and lora_alpha={adapter_alpha} in the "
+                            f"adapter {path}, but r={layer.r} and "
+                            f"lora_alpha={layer.scale * layer.r} in the model"
                         )
 
         check_adapter()
