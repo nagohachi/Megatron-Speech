@@ -7,6 +7,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.evaluation.wer
 ```
 
 - 計算の dtype は checkpoint の dtype である。最大の token 数などの生成の設定は、checkpoint の `generation_config.json` で決める。
+- [PEFT](https://huggingface.co/docs/peft) の adapter を付けて測るときは、`<モデル>` に adapter の学習を始めたときのモデルを渡し、`--adapter` に adapter のディレクトリを渡す。
 - 言語は、既定ではモデルに判定させる。`--language English` のように指定すると、prompt で言語を固定する。
 - 発話は長さの順に並べ、padding を含めた音声の合計が `--max-batch-duration` 秒（既定 400）以下になるように batch にまとめる。GPU のメモリが足りないときは、この値を小さくする。
 

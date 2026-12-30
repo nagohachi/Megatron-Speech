@@ -7,6 +7,7 @@ import soundfile as sf
 import torch
 from lhotse import CutSet, Recording, SupervisionSegment
 from lhotse.cut import Cut
+from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
 
 from megatron_speech.data.recipes import RECIPES
@@ -61,6 +62,25 @@ def calc_num_word_errors(reference: list[str], hypothesis: list[str]) -> int:
     return distances[-1]
 
 
+def read_utterances(output_dir: Path) -> list[dict[str, str]]:
+    """Read the reference and the hypothesis of each utterance that the script wrote."""
+    with open(output_dir / "utterances.jsonl") as utterances_file:
+        return [json.loads(line) for line in utterances_file]
+
+
+def run_reference(
+    model: Qwen3ASRForConditionalGeneration, waveforms: dict[str, np.ndarray]
+) -> dict[str, str]:
+    """Run Hugging Face's model on one waveform at a time, without padding."""
+    model.cuda().eval()
+    transcripts = {}
+    for name, waveform in waveforms.items():
+        inputs = PROCESSOR.apply_transcription_request(waveform).to("cuda")
+        output_ids = model.generate(**inputs)[0, inputs["input_ids"].shape[1] :]
+        transcripts[name] = PROCESSOR.decode(output_ids, return_format="transcription_only")
+    return transcripts
+
+
 @pytest.fixture(name="model_dir", scope="module")
 def build_hf_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Save a small Qwen3-ASR with random weights in fp32, with the processor of ``HF_MODEL``."""
@@ -84,15 +104,9 @@ def build_waveforms() -> dict[str, np.ndarray]:
 
 
 @pytest.fixture(name="hf_transcripts", scope="module")
-def run_reference(model_dir: Path, waveforms: dict[str, np.ndarray]) -> dict[str, str]:
-    """Run Hugging Face's model on one waveform at a time, without padding."""
-    model = Qwen3ASRForConditionalGeneration.from_pretrained(model_dir).cuda().eval()
-    transcripts = {}
-    for name, waveform in waveforms.items():
-        inputs = PROCESSOR.apply_transcription_request(waveform).to("cuda")
-        output_ids = model.generate(**inputs)[0, inputs["input_ids"].shape[1] :]
-        transcripts[name] = PROCESSOR.decode(output_ids, return_format="transcription_only")
-    return transcripts
+def run_base_model(model_dir: Path, waveforms: dict[str, np.ndarray]) -> dict[str, str]:
+    """Run the model of ``model_dir``, without an adapter, on each waveform."""
+    return run_reference(Qwen3ASRForConditionalGeneration.from_pretrained(model_dir), waveforms)
 
 
 @pytest.fixture(name="shar_dir", scope="module")
@@ -128,6 +142,26 @@ def build_shar(
     return shar_dir
 
 
+@pytest.fixture(name="peft_model")
+def build_peft_model(model_dir: Path) -> PeftModel:
+    """Add an adapter with random weights to the model of ``model_dir``.
+
+    The adapter has LoRA of the LLM and, in ``modules_to_save``, the weights of the projector.
+    """
+    peft_model = get_peft_model(
+        Qwen3ASRForConditionalGeneration.from_pretrained(model_dir),
+        LoraConfig(
+            target_modules=r".*language_model.*\.(q_proj|v_proj)",
+            modules_to_save=["multi_modal_projector"],
+        ),
+    )
+    torch.manual_seed(1)
+    for param in peft_model.parameters():
+        if param.requires_grad:
+            torch.nn.init.normal_(param, std=0.2)
+    return peft_model
+
+
 @pytest.fixture(name="output_dir", scope="module")
 def build_wer_output(
     model_dir: Path, shar_dir: Path, tmp_path_factory: pytest.TempPathFactory
@@ -138,27 +172,81 @@ def build_wer_output(
     return output_dir
 
 
-@pytest.fixture(name="utterances", scope="module")
-def read_utterances(output_dir: Path) -> list[dict[str, str]]:
-    """Read the reference and the hypothesis of each utterance that the script wrote."""
-    return [json.loads(line) for line in open(output_dir / "utterances.jsonl")]
-
-
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-def test_hypotheses_match_hf(
-    utterances: list[dict[str, str]], hf_transcripts: dict[str, str]
-) -> None:
+def test_hypotheses_match_hf(output_dir: Path, hf_transcripts: dict[str, str]) -> None:
     """Check that batched utterances are transcribed as Hugging Face transcribes them alone."""
     # Each waveform has another transcript, so a hypothesis given to another utterance is found.
     assert len(set(hf_transcripts.values())) == len(hf_transcripts)
-    assert {utterance["id"]: utterance["hypothesis"] for utterance in utterances} == hf_transcripts
+    hypotheses = {
+        utterance["id"]: utterance["hypothesis"] for utterance in read_utterances(output_dir)
+    }
+    assert hypotheses == hf_transcripts
 
 
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-def test_wer_matches_edit_distance(output_dir: Path, utterances: list[dict[str, str]]) -> None:
+def test_adapter_matches_merged_weights(
+    peft_model: PeftModel,
+    model_dir: Path,
+    shar_dir: Path,
+    waveforms: dict[str, np.ndarray],
+    hf_transcripts: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """Check that an adapter transcribes as the model with the weights of the adapter merged."""
+    adapter_dir = tmp_path / "adapter"
+    peft_model.save_pretrained(adapter_dir)
+    merged_transcripts = run_reference(peft_model.merge_and_unload(), waveforms)
+    assert merged_transcripts != hf_transcripts
+
+    output_dir = tmp_path / "output"
+    paths = [str(path) for path in (model_dir, shar_dir, output_dir)]
+    main(["librispeech", *paths, "--adapter", str(adapter_dir)])
+    hypotheses = {
+        utterance["id"]: utterance["hypothesis"] for utterance in read_utterances(output_dir)
+    }
+    assert hypotheses == merged_transcripts
+
+
+@pytest.mark.gpu
+@WITH_ONE_PROCESS
+def test_adapter_keeps_bf16(
+    peft_model: PeftModel,
+    model_dir: Path,
+    shar_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check that a bf16 model transcribes with an adapter in bf16, as in training."""
+    bf16_model_dir, adapter_dir = tmp_path / "model", tmp_path / "adapter"
+    Qwen3ASRForConditionalGeneration.from_pretrained(
+        model_dir, dtype=torch.bfloat16
+    ).save_pretrained(bf16_model_dir)
+    PROCESSOR.save_pretrained(bf16_model_dir)
+    peft_model.save_pretrained(adapter_dir)
+    generate = Qwen3ASRForConditionalGeneration.generate
+    param_dtypes = {}
+
+    def record_param_dtypes(
+        model: Qwen3ASRForConditionalGeneration, **inputs: torch.Tensor
+    ) -> torch.Tensor:
+        """Record the dtypes of the parameters of ``model`` and generate the transcripts."""
+        param_dtypes.update({name: param.dtype for name, param in model.named_parameters()})
+        return generate(model, **inputs)
+
+    monkeypatch.setattr(Qwen3ASRForConditionalGeneration, "generate", record_param_dtypes)
+    paths = [str(path) for path in (bf16_model_dir, shar_dir, tmp_path / "output")]
+    main(["librispeech", *paths, "--adapter", str(adapter_dir)])
+    assert any("lora_A" in name for name in param_dtypes)
+    assert set(param_dtypes.values()) == {torch.bfloat16}
+
+
+@pytest.mark.gpu
+@WITH_ONE_PROCESS
+def test_wer_matches_edit_distance(output_dir: Path) -> None:
     """Check that the WER is the word edits of all utterances divided by the reference words."""
+    utterances = read_utterances(output_dir)
     references = [utterance["normalized_reference"].split() for utterance in utterances]
     hypotheses = [utterance["normalized_hypothesis"].split() for utterance in utterances]
     num_errors = sum(map(calc_num_word_errors, references, hypotheses))
@@ -188,3 +276,13 @@ def test_rejects_directory_without_shards(
     with pytest.raises(SystemExit):
         main(["librispeech", HF_MODEL, str(tmp_path), str(tmp_path / "output")])
     assert "shar_dir has no Shar shards" in capsys.readouterr().err
+
+
+def test_rejects_directory_without_adapter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Check that a directory without a PEFT adapter is rejected before the model is loaded."""
+    (tmp_path / "cuts.000000.jsonl.gz").touch()
+    with pytest.raises(SystemExit):
+        main(["librispeech", HF_MODEL, *[str(tmp_path)] * 2, "--adapter", str(tmp_path)])
+    assert "--adapter has no adapter_config.json" in capsys.readouterr().err
