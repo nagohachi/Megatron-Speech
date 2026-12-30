@@ -182,7 +182,6 @@ def test_load_restores_adapter(
     peft_model: PeftModel,
     converter: PeftAdapterConverter,
     tmp_path: Path,
-    dtype: torch.dtype,
 ) -> None:
     """Check that an adapter written by PEFT gives back every A and B exactly."""
     peft_dir = take_rank0_path(tmp_path)
@@ -212,7 +211,6 @@ def test_load_rejects_other_scale(
     converter: PeftAdapterConverter,
     adapter_dir: Path,
     tmp_path: Path,
-    dtype: torch.dtype,
     changed_settings: dict[str, float | bool],
     message: str,
 ) -> None:
@@ -226,7 +224,7 @@ def test_load_rejects_other_scale(
 
 
 def test_load_rejects_missing_layers(
-    model: MimoModel, converter: PeftAdapterConverter, adapter_dir: Path, dtype: torch.dtype
+    model: MimoModel, converter: PeftAdapterConverter, adapter_dir: Path
 ) -> None:
     """Check that an adapter is not loaded when one of its layers has no LoRA in the model."""
     [lora_name] = [
