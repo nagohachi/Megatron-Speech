@@ -24,7 +24,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m torch.distributed.run --nproc-
 設定ファイルに `model.lora` がある学習では、学習した重みだけを PEFT の adapter として保存する。
 
 - LoRA を掛けた component: 各層の A と B を保存する。
-- LoRA を掛けず、`model.frozen_components` にも入れなかった component: 学習後の重み全体を、PEFT の `modules_to_save` として保存する。ただし、embedding と出力層が重みを共有する LLM は、この形では保存できず、エラーになる。
+- LoRA を掛けず、`model.frozen_components` にも入れなかった component: 学習後の重み全体を、PEFT の `modules_to_save` として保存する。ただし、LLM を LoRA なしで学習し、その embedding と出力層が重みを共有するときは、この形では保存できず、エラーになる。
 - 凍結した重みは保存しない。`adapter_config.json` に `<元の HF モデル>` の model id か、ディレクトリの絶対 path が書かれるので、読み込むときにもそのモデルが要る。
 
 ```python
