@@ -1,4 +1,5 @@
 import math
+import re
 from pathlib import Path
 from statistics import mode
 
@@ -8,7 +9,6 @@ from megatron.bridge.models.conversion.param_mapping import MegatronParamMapping
 from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_region
 from peft import LoraConfig
 from peft.utils import SAFETENSORS_WEIGHTS_NAME
-from peft.utils.other import get_pattern_key
 from safetensors.torch import load_file, save_file
 
 from megatron_speech.peft.lora import LoRALinear
@@ -145,8 +145,15 @@ class PeftAdapterConverter:
             for layer, hf_names in hf_layer_names.items():
                 for hf_name in hf_names:
                     adapter_rank = len(weights[f"{WEIGHT_NAME_PREFIX}{hf_name}.lora_A.weight"])
-                    alpha_key = get_pattern_key(peft_config.alpha_pattern, hf_name)
-                    adapter_alpha = peft_config.alpha_pattern.get(alpha_key, peft_config.lora_alpha)
+                    # As in PEFT, the first key that matches the end of the name gives the alpha.
+                    adapter_alpha = next(
+                        (
+                            alpha
+                            for pattern, alpha in peft_config.alpha_pattern.items()
+                            if re.fullmatch(rf"(.*\.)?({pattern})", hf_name)
+                        ),
+                        peft_config.lora_alpha,
+                    )
                     if adapter_rank != layer.r or not math.isclose(
                         adapter_alpha / adapter_rank, layer.scale
                     ):
