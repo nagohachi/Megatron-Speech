@@ -15,6 +15,10 @@ CONFIG = Qwen3ASRLogMelConfig()
 # Hugging Face's feature extractor; its defaults are the settings of the released models, as
 # those of CONFIG are.
 FEATURE_EXTRACTOR = Qwen3ASRFeatureExtractor()
+# Largest error against Hugging Face on the CPU, divided by the difference between Hugging Face
+# on the GPU and on the CPU. That difference depends on the CPU (5.3e-6 and 1.3e-5 were measured);
+# the ratio was 1.000 on every CPU.
+MAX_CPU_ERROR_RATIO = 1.1
 
 
 @pytest.fixture(name="waveforms")
@@ -79,13 +83,25 @@ def test_log_mel_matches_hf_on_cpu(
     log_mels: list[torch.Tensor],
     waveforms: list[torch.Tensor],
 ) -> None:
-    """Check that each log-mel is Hugging Face's on the CPU, the device it uses by default."""
+    """Check that each log-mel is as close to Hugging Face's on the CPU, the device it uses by
+    default, as Hugging Face's own on the GPU is."""
+    cpu_references = [run_reference(waveform, "cpu") for waveform in waveforms]
     error = max(
-        calc_relative_error(log_mel.cpu(), run_reference(waveform, "cpu"))
-        for log_mel, waveform in zip(log_mels, waveforms, strict=True)
+        calc_relative_error(log_mel.cpu(), reference)
+        for log_mel, reference in zip(log_mels, cpu_references, strict=True)
     )
-    logger.info("log-mel max relative error against Hugging Face on the CPU %.2e", error)
-    assert error < TOLERANCES[torch.float32]
+    reference_error = max(
+        calc_relative_error(run_reference(waveform, "cuda").cpu(), reference)
+        for waveform, reference in zip(waveforms, cpu_references, strict=True)
+    )
+    logger.info(
+        "log-mel max relative error against Hugging Face on the CPU %.2e, "
+        "of Hugging Face on the GPU %.2e, ratio %.4f",
+        error,
+        reference_error,
+        error / reference_error,
+    )
+    assert error / reference_error < MAX_CPU_ERROR_RATIO
 
 
 def test_no_waveforms_give_no_log_mels() -> None:
