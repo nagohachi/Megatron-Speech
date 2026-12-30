@@ -1,6 +1,6 @@
 # HF との学習の比較
 
-同じ run config の学習を、Megatron と Hugging Face（HF）の両方で行い、step ごとの loss と grad norm を比べる。学習のコード（component、loss、optimizer の設定、データの読み込みなど）を変えたときに、学習の結果が HF と同じかを確かめるために使う。
+同じ設定ファイルの学習を、Megatron と Hugging Face（HF）の両方で行い、step ごとの loss と grad norm を比べる。学習のコード（component、loss、optimizer の設定、データの読み込みなど）を変えたときに、学習の結果が HF と同じかを確かめるために使う。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.training.compare_with_hf \
@@ -15,17 +15,17 @@ Megatron と HF の学習は、順に行う。Megatron の process の数は `me
 - 初期の重み: `model.hf_checkpoint`
 - データ: 同じ行を同じ順で使う。HF では、行の中の発話を 1 つずつ計算する。
 - loss の平均: 1 step のすべての行の、学習の対象の token で平均する。
-- optimizer: AdamW の設定、学習率と weight decay の schedule、grad clip は、run config の値を使う。bias と 1 次元の重みには weight decay を掛けない。
+- optimizer: AdamW の設定、学習率と weight decay の schedule、grad clip は、設定ファイルの値を使う。bias と 1 次元の重みには weight decay を掛けない。
 - 精度: `megatron.bf16` が `true` のときは、モデルを bf16 で計算し、勾配の和と重みの更新を fp32 で行う。
 
 HF の側では、HF のモデルと feature extractor、PyTorch の AdamW と grad clip を使う。学習率と weight decay の schedule だけは、Megatron の class を使う。
 
-run config のうち、`save`、`load`、`valid_shar_dirs` は使わない。`model.frozen_components`、`megatron.sequence-parallel`、AdamW 以外の `megatron.optimizer` を指定するとエラーになる。data parallel には対応していない。
+設定ファイルの値のうち、`save`、`load`、`valid_shar_dirs` は使わない。`model.frozen_components`、`megatron.sequence-parallel`、AdamW 以外の `megatron.optimizer` を指定するとエラーになる。data parallel には対応していない。
 
 ## 出力
 
 - `steps.jsonl`: 1 行が 1 step で、Megatron と HF の `loss` と `grad_norm` を書く。`loss` はその step の更新の前の値、`grad_norm` は clip の前の値である。
-- `run.yaml`: Megatron の学習に使った run config
+- `run.yaml`: Megatron の学習に使った設定ファイル
 - `megatron.log`: Megatron の学習の log。`steps.jsonl` の Megatron の値はここから読むので、loss は 7 桁、grad norm は小数 3 桁に丸められている。
 
 ## 結果の読み方

@@ -1,6 +1,6 @@
 # WER の測定
 
-HF 形式の Qwen3-ASR のモデル（HF Hub の model id か、checkpoint のディレクトリ）で発話を書き起こし、WER（word error rate）を測る。評価のデータには、[docs/data.md](data.md) の手順で書き出した lhotse Shar の 1 つの part を使う。
+Hugging Face（HF）形式の Qwen3-ASR のモデル（HF Hub の model id か、checkpoint のディレクトリ）で発話を書き起こし、WER（word error rate）を測る。評価のデータには、[データの準備](data.md)の手順で書き出した lhotse Shar の 1 つの part を使う。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.evaluation.wer <recipe> <モデル> <Shar のディレクトリ> <出力先>
@@ -14,7 +14,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.evaluation.wer
 
 WER は、置換、削除、挿入の誤りの単語数の合計を、参照の単語数の合計で割った値である。発話ごとの WER の平均ではない。
 
-参照と仮説は、recipe の `normalize_for_scoring` で正規化し、空白で区切った単語を比べる。正規化の内容はコーパスごとに決め、`normalize_for_scoring` の docstring に書く。
+参照と仮説は、recipe の `normalize_for_scoring` で正規化し、空白で区切った単語を比べる。正規化は、表記だけの違い（句読点や数字の書き方など）を誤りに数えないために行う。その内容はコーパスごとに決め、`normalize_for_scoring` の docstring に書く。
 
 ## 出力
 
