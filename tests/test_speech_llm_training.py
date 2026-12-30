@@ -208,8 +208,11 @@ def test_frozen_encoder_keeps_hf_weights(
 
 @dataclass
 class LoRATraining:
-    """Result of two steps of training with LoRA: the dtype, the first loss, and the weights of
-    ``LORA_CHECKPOINT_NAMES`` in the saved checkpoint, keyed by their roles."""
+    """Result of the LoRA training that the tests of LoRA read.
+
+    It holds the dtype, the loss of the first of the two steps, and the weights of
+    ``LORA_CHECKPOINT_NAMES`` in the saved checkpoint, keyed by their roles.
+    """
 
     dtype: torch.dtype
     first_loss: float
