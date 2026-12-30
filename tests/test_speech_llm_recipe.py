@@ -68,6 +68,10 @@ def test_rejects_change_of_fixed_megatron_arg() -> None:
         ),
         ({"model": {"lora_adapter": "adapter"}}, r"model\.lora_adapter needs model\.lora"),
         (
+            {"model": {"lora": None, "lora_adapter": "adapter"}},
+            r"model\.lora_adapter needs model\.lora",
+        ),
+        (
             {"model": {"lora": LORA_SECTION, "lora_adapter": ["adapter"]}},
             r"model\.lora_adapter must be the directory",
         ),
@@ -93,6 +97,7 @@ def test_rejects_change_of_fixed_megatron_arg() -> None:
         "unknown-model",
         "component-type",
         "adapter-without-lora",
+        "adapter-with-null-lora",
         "adapter-list",
         "adapter-missing",
         "language",

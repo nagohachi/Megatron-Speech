@@ -26,8 +26,14 @@ from megatron_speech.training.config import ConfigDict
 # checkpoints, contain them: modality_submodules.audio.encoders.encoder.*.
 AUDIO_MODALITY = "audio"
 ENCODER_NAME = "encoder"
-# Components that SpeechLLMConfig.frozen_components can name.
-COMPONENT_NAMES = ("encoder", "projector", "language_model")
+# Components that SpeechLLMConfig.frozen_components can name, and the names of their modules in
+# the speech LLM, which begin the names of their parameters.
+COMPONENT_MODULE_NAMES = {
+    "encoder": f"modality_submodules.{AUDIO_MODALITY}.encoders",
+    "projector": f"modality_submodules.{AUDIO_MODALITY}.input_projections",
+    "language_model": "language_model",
+}
+COMPONENT_NAMES = tuple(COMPONENT_MODULE_NAMES)
 # Components that ComponentLoRAConfig.components can name: those built of Megatron's
 # transformer layers. The projector's linear layers have other names than LoRA's targets.
 LORA_COMPONENT_NAMES = ("encoder", "language_model")
@@ -53,6 +59,34 @@ class ComponentLoRAConfig(LoRAConfig):
                 f"components={self.components} has {sorted(unknown_components)}, which are not "
                 f"in {LORA_COMPONENT_NAMES}"
             )
+
+    @classmethod
+    def build(cls, lora_section: ConfigDict) -> "ComponentLoRAConfig":
+        """Build the config from ``model.lora`` of the run config.
+
+        Raises
+        ------
+        ValueError
+            When ``model.lora`` is not a mapping, lacks a setting without a default or has an
+            unknown one, or when the config rejects a value.
+        """
+        if not isinstance(lora_section, dict):
+            raise ValueError(f"model.lora must be a mapping, got {lora_section!r}")
+        lora_fields = fields(cls)
+        unknown_keys = sorted(set(lora_section) - {field.name for field in lora_fields})
+        if unknown_keys:
+            raise ValueError(f"model.lora has no settings {unknown_keys}")
+        required_names = {field.name for field in lora_fields if field.default is MISSING}
+        missing_keys = sorted(required_names - set(lora_section))
+        if missing_keys:
+            raise ValueError(f"model.lora lacks the settings {missing_keys}")
+        # YAML gives lists, and the frozen config holds tuples.
+        return cls(
+            **{
+                key: tuple(value) if isinstance(value, list) else value
+                for key, value in lora_section.items()
+            }
+        )
 
 
 @dataclass(kw_only=True)
@@ -136,29 +170,6 @@ class SpeechLLMConfig(ModelConfig):
             ``ComponentLoRAConfig`` or the config rejects a setting.
         """
 
-        def build_lora_config() -> ComponentLoRAConfig | None:
-            """Build the LoRA config from ``model.lora``, if it is set."""
-            lora_section = model_section.get("lora")
-            if lora_section is None:
-                return None
-            if not isinstance(lora_section, dict):
-                raise ValueError(f"model.lora must be a mapping, got {lora_section!r}")
-            lora_fields = fields(ComponentLoRAConfig)
-            unknown_keys = sorted(set(lora_section) - {field.name for field in lora_fields})
-            if unknown_keys:
-                raise ValueError(f"model.lora has no settings {unknown_keys}")
-            required_names = {field.name for field in lora_fields if field.default is MISSING}
-            missing_keys = sorted(required_names - set(lora_section))
-            if missing_keys:
-                raise ValueError(f"model.lora lacks the settings {missing_keys}")
-            # YAML gives lists, and the frozen config holds tuples.
-            return ComponentLoRAConfig(
-                **{
-                    key: tuple(value) if isinstance(value, list) else value
-                    for key, value in lora_section.items()
-                }
-            )
-
         for key in ("encoder", "projector"):
             if not isinstance(model_section.get(key), dict):
                 raise ValueError(f"model.{key} must be a mapping, got {model_section.get(key)!r}")
@@ -179,7 +190,11 @@ class SpeechLLMConfig(ModelConfig):
             projector_config=PROJECTORS.build_config(model_section["projector"]),
             audio_token_id=audio_token_id,
             frozen_components=tuple(frozen_components),
-            lora_config=build_lora_config(),
+            lora_config=(
+                None
+                if model_section.get("lora") is None
+                else ComponentLoRAConfig.build(model_section["lora"])
+            ),
         )
 
 
@@ -327,12 +342,7 @@ def apply_component_lora(
 
 def _get_component_modules(model: MimoModel) -> dict[str, torch.nn.Module]:
     """Return the module of each component of ``COMPONENT_NAMES`` in the speech LLM."""
-    audio_submodules = model.modality_submodules[AUDIO_MODALITY]
-    return {
-        "encoder": audio_submodules.encoders,
-        "projector": audio_submodules.input_projections,
-        "language_model": model.language_model,
-    }
+    return {name: model.get_submodule(path) for name, path in COMPONENT_MODULE_NAMES.items()}
 
 
 class SpeechLLMBuilder(GPTModelBuilder):

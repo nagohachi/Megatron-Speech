@@ -17,15 +17,18 @@ Megatron と HF の学習は、順に行う。Megatron の process の数は `me
 - loss の平均: 1 step のすべての行の、学習の対象の token で平均する。
 - optimizer: AdamW の設定、学習率と weight decay の schedule、grad clip は、設定ファイルの値を使う。bias と 1 次元の重みには weight decay を掛けない。
 - 精度: `megatron.bf16` が `true` のときは、モデルを bf16 で計算し、勾配の和と重みの更新を fp32 で行う。
+- 学習する重み: `model.frozen_components` の component は学習しない。`model.lora` があるときは、HF の側では PEFT で同じ層に LoRA を掛け、LoRA を掛けた component では A と B だけを学習する。
+- LoRA の初期値: `model.lora_adapter` の adapter から始める。書かないときは、PEFT が adapter を作るときの初期値（A は乱数、B は 0）の adapter を `initial_adapter` に書き、両方の学習をそこから始める。
 
-HF の側では、HF のモデルと feature extractor、PyTorch の AdamW と grad clip を使う。学習率と weight decay の schedule だけは、Megatron の class を使う。
+HF の側では、HF のモデルと feature extractor、PEFT の LoRA、PyTorch の AdamW と grad clip を使う。学習率と weight decay の schedule だけは、Megatron の class を使う。
 
-設定ファイルの値のうち、`save`、`load`、`valid_shar_dirs` は使わない。`model.frozen_components`、`megatron.sequence-parallel`、AdamW 以外の `megatron.optimizer` を指定するとエラーになる。data parallel には対応していない。
+設定ファイルの値のうち、`save`、`load`、`valid_shar_dirs` は使わない。`megatron.sequence-parallel`、AdamW 以外の `megatron.optimizer` を指定するとエラーになる。data parallel には対応していない。
 
 ## 出力
 
 - `steps.jsonl`: 1 行が 1 step で、Megatron と HF の `loss` と `grad_norm` を書く。`loss` はその step の更新の前の値、`grad_norm` は clip の前の値である。
 - `run.yaml`: Megatron の学習に使った設定ファイル
+- `initial_adapter`: `model.lora` があり `model.lora_adapter` がないときに書く、LoRA の初期値の PEFT の adapter
 - `megatron.log`: Megatron の学習の log。`steps.jsonl` の Megatron の値はここから読むので、loss は 7 桁、grad norm は小数 3 桁に丸められている。
 
 ## 結果の読み方

@@ -11,6 +11,7 @@ from peft import LoraConfig
 from peft.utils import SAFETENSORS_WEIGHTS_NAME
 from safetensors.torch import load_file, save_file
 
+from megatron_speech.models.speech_llm import COMPONENT_MODULE_NAMES, ComponentLoRAConfig
 from megatron_speech.peft.lora import LoRALinear
 
 # PEFT puts this in front of the name of each adapted layer in adapter_model.safetensors.
@@ -77,6 +78,41 @@ class PeftAdapterConverter:
             raise ValueError("the model has no LoRA layer; apply_lora adds them")
         return hf_layer_names
 
+    def build_peft_config(self, lora_config: ComponentLoRAConfig) -> LoraConfig:
+        """Build PEFT's settings for the Hugging Face layers that ``lora_config`` adapts.
+
+        ``get_peft_model`` adapts the same layers with these settings as ``apply_lora`` does in
+        the components of ``lora_config``, so that the two can start from one adapter.
+
+        Raises
+        ------
+        ValueError
+            When the mappings have no layer that ``lora_config`` adapts.
+        """
+        component_prefixes = tuple(
+            f"{COMPONENT_MODULE_NAMES[component]}." for component in lora_config.components
+        )
+        hf_layer_patterns = []
+        for mapping in self.registry.get_all_mappings():
+            layer_name, _, param_name = mapping.megatron_param.rpartition(".")
+            if (
+                param_name != "weight"
+                or layer_name.rpartition(".")[2] not in lora_config.target_modules
+                or not layer_name.startswith(component_prefixes)
+            ):
+                continue
+            for hf_weight_name in _get_hf_weight_names(mapping).values():
+                # A wildcard of the mappings stands for the index of a layer.
+                hf_layer_name = re.escape(hf_weight_name.removesuffix(".weight"))
+                hf_layer_patterns.append(hf_layer_name.replace(r"\*", r"\d+"))
+        if not hf_layer_patterns:
+            raise ValueError(f"the mappings have no layer that {lora_config} adapts")
+        return LoraConfig(
+            r=lora_config.r,
+            lora_alpha=lora_config.lora_alpha,
+            target_modules="|".join(hf_layer_patterns),
+        )
+
     def find_trained_param_mappings(
         self, model: torch.nn.Module
     ) -> dict[str, MegatronParamMapping]:
@@ -138,7 +174,7 @@ class PeftAdapterConverter:
             )
         weights, lora_ranks, lora_alphas, trained_layer_names = {}, {}, {}, set()
 
-        def build_peft_config() -> LoraConfig:
+        def build_adapter_config() -> LoraConfig:
             """Build PEFT's settings, with the most common rank and alpha as the defaults."""
             default_rank, default_alpha = mode(lora_ranks.values()), mode(lora_alphas.values())
             # The names are whole, since the encoder and the LLM both have a q_proj, and LoRA may
@@ -186,7 +222,7 @@ class PeftAdapterConverter:
                 trained_layer_names.add(hf_name.rpartition(".")[0])
         if torch.distributed.get_rank() == 0:
             path.mkdir(parents=True, exist_ok=True)
-            build_peft_config().save_pretrained(path)
+            build_adapter_config().save_pretrained(path)
             save_file(weights, path / SAFETENSORS_WEIGHTS_NAME, metadata={"format": "pt"})
         torch.distributed.barrier()
 
