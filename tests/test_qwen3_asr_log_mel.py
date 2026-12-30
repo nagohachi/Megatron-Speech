@@ -85,23 +85,22 @@ def test_log_mel_matches_hf_on_cpu(
 ) -> None:
     """Check that each log-mel is as close to Hugging Face's on the CPU, the device it uses by
     default, as Hugging Face's own on the GPU is."""
-    cpu_references = [run_reference(waveform, "cpu") for waveform in waveforms]
-    error = max(
-        calc_relative_error(log_mel.cpu(), reference)
-        for log_mel, reference in zip(log_mels, cpu_references, strict=True)
+    hf_cpu_log_mels = [run_reference(waveform, "cpu") for waveform in waveforms]
+    cpu_error = max(
+        calc_relative_error(log_mel.cpu(), hf_cpu_log_mel)
+        for log_mel, hf_cpu_log_mel in zip(log_mels, hf_cpu_log_mels, strict=True)
     )
-    reference_error = max(
-        calc_relative_error(run_reference(waveform, "cuda").cpu(), reference)
-        for waveform, reference in zip(waveforms, cpu_references, strict=True)
+    hf_gpu_cpu_error = max(
+        calc_relative_error(run_reference(waveform, "cuda").cpu(), hf_cpu_log_mel)
+        for waveform, hf_cpu_log_mel in zip(waveforms, hf_cpu_log_mels, strict=True)
     )
     logger.info(
-        "log-mel max relative error against Hugging Face on the CPU %.2e, "
-        "of Hugging Face on the GPU %.2e, ratio %.4f",
-        error,
-        reference_error,
-        error / reference_error,
+        "log-mel max relative error against Hugging Face on the CPU %.4e, "
+        "that of Hugging Face on the GPU %.4e",
+        cpu_error,
+        hf_gpu_cpu_error,
     )
-    assert error / reference_error < MAX_CPU_ERROR_RATIO
+    assert cpu_error < MAX_CPU_ERROR_RATIO * hf_gpu_cpu_error
 
 
 def test_no_waveforms_give_no_log_mels() -> None:
