@@ -20,6 +20,7 @@ from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_region
 from megatron.core.utils import unwrap_model
 from peft import PeftModel
+from peft.utils import CONFIG_NAME, SAFETENSORS_WEIGHTS_NAME
 from safetensors.torch import load_file, save_file
 from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
 
@@ -243,7 +244,7 @@ def calc_model_outputs(
         finally:
             for param, value in zip(params, values, strict=True):
                 param.data = value
-        return load_file(gradient_dir / "adapter_model.safetensors")
+        return load_file(gradient_dir / SAFETENSORS_WEIGHTS_NAME)
 
     encoder_inputs = Qwen3ASREncoderInputs.build(mels, Qwen3ASREncoderConfig()).to("cuda")
     encoder_kwargs = {
@@ -372,7 +373,7 @@ def copy_adapter(adapter_dir: Path, tmp_path: Path) -> Path:
 
 def change_adapter_config(directory: Path, changed_settings: dict[str, float | bool]) -> None:
     """Write ``changed_settings`` over those of the adapter in ``directory``."""
-    config_path = directory / "adapter_config.json"
+    config_path = directory / CONFIG_NAME
     config_path.write_text(json.dumps(json.loads(config_path.read_text()) | changed_settings))
 
 
@@ -404,7 +405,7 @@ def test_load_rejects_other_rank(
 ) -> None:
     """Check that an adapter with the model's scale but a smaller rank in the LLM is not loaded."""
     kept_rank = ENCODER_LORA_CONFIG.r  # the encoder's adapters stay as they are
-    weights_path = copied_adapter_dir / "adapter_model.safetensors"
+    weights_path = copied_adapter_dir / SAFETENSORS_WEIGHTS_NAME
     weights = {
         # A is [rank, num_input_features] and B is [num_output_features, rank].
         name: weight.narrow(0 if ".lora_A." in name else 1, 0, kept_rank).contiguous()
