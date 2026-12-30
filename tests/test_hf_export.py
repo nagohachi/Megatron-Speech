@@ -164,25 +164,39 @@ def test_exported_weights_match_model(
         assert not torch.equal(exported[name], source.state[name].to(dtype)), name
 
 
+@pytest.fixture(name="trained_component_names", scope="module")
+def get_trained_component_names(hf_dir: Path) -> set[str]:
+    """Return the names of the weights of the encoder and the projector, trained without LoRA."""
+    return {
+        name
+        for name in PreTrainedCausalLM.from_pretrained(hf_dir).state
+        if name.startswith(("model.audio_tower.", "model.multi_modal_projector."))
+    }
+
+
+@pytest.mark.gpu
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_LORA
+def test_exported_adapter_holds_trained_components(
+    exported_dir: Path, trained_component_names: set[str]
+) -> None:
+    """Check that the weights without LoRA in the adapter are the encoder's and the projector's."""
+    adapter_names = load_file(exported_dir / SAFETENSORS_WEIGHTS_NAME).keys()
+    assert {
+        name.removeprefix("base_model.model.") for name in adapter_names if ".lora_" not in name
+    } == trained_component_names
+
+
 @pytest.mark.gpu
 @WITH_MODULE_SCOPED_DTYPES
 @WITH_LORA
 def test_exported_adapter_restores_trained_components(
-    exported_dir: Path, hf_dir: Path, dtype: torch.dtype
+    exported_dir: Path, hf_dir: Path, trained_component_names: set[str], dtype: torch.dtype
 ) -> None:
     """Check that Hugging Face's model with the adapter has the changed weights of the encoder and
-    the projector, which are trained without LoRA, and that the adapter has only LoRA's of the LLM.
+    the projector.
     """
     source = PreTrainedCausalLM.from_pretrained(hf_dir).state
-    component_names = {
-        name
-        for name in source
-        if name.startswith(("model.audio_tower.", "model.multi_modal_projector."))
-    }
-    adapter_names = load_file(exported_dir / SAFETENSORS_WEIGHTS_NAME).keys()
-    assert {
-        name.removeprefix("base_model.model.") for name in adapter_names if ".lora_" not in name
-    } == component_names
     # PEFT uses the trained copy of a layer, which it keeps under modules_to_save.
     loaded_weights = {
         name.replace(".modules_to_save.default", ""): param
@@ -191,7 +205,7 @@ def test_exported_adapter_restores_trained_components(
         ).named_parameters()
         if ".modules_to_save." in name
     }
-    assert loaded_weights.keys() == component_names
+    assert loaded_weights.keys() == trained_component_names
     for name, weight in loaded_weights.items():
         # On the GPU, as the model's weights are: the CPU rounds bf16 differently.
         expected = source[name].to("cuda", dtype).mul(1.25).add(0.01)
