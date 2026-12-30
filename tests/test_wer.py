@@ -64,7 +64,8 @@ def calc_num_word_errors(reference: list[str], hypothesis: list[str]) -> int:
 
 def read_utterances(output_dir: Path) -> list[dict[str, str]]:
     """Read the reference and the hypothesis of each utterance that the script wrote."""
-    return [json.loads(line) for line in open(output_dir / "utterances.jsonl")]
+    with open(output_dir / "utterances.jsonl") as utterances_file:
+        return [json.loads(line) for line in utterances_file]
 
 
 def run_reference(
