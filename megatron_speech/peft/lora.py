@@ -139,7 +139,8 @@ class LoRALinear(torch.nn.Module):
                 full_lora_a = full_lora_a.chunk(tp_size, dim=1)[
                     torch.distributed.get_rank(base.tp_group)
                 ]
-            return full_lora_a.to(base.weight.dtype)
+            # DistributedDataParallel broadcasts the parameters, which must be contiguous.
+            return full_lora_a.to(base.weight.dtype).contiguous()
 
         self.lora_a = torch.nn.Parameter(build_lora_a())
         self.lora_b = torch.nn.ParameterList(
