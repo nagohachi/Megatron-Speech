@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +11,7 @@ import yaml
 from megatron_speech.training.config import ConfigDict
 from tests.noise_shar import write_noise_shar
 from tests.numerical_error import TOLERANCES, WITH_DTYPES
+from tests.one_process import WITH_ONE_PROCESS
 from tests.small_hf_checkpoint import save_small_hf_checkpoint
 
 logger = logging.getLogger(__name__)
@@ -56,9 +56,7 @@ def build_run_config(tmp_path: Path) -> ConfigDict:
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(
-    int(os.environ.get("WORLD_SIZE", "1")) > 1, reason="the script starts its own training"
-)
+@WITH_ONE_PROCESS
 @WITH_DTYPES
 @pytest.mark.parametrize("tensor_parallel_size", [1, 2], ids=["tp1", "tp2"])
 def test_steps_match_hf(

@@ -12,6 +12,7 @@ from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGe
 from megatron_speech.data.recipes import RECIPES
 from megatron_speech.evaluation.wer import main
 from tests.hf_audio_inputs import HF_MODEL, TRANSCRIPT, WAVEFORM_LENGTHS
+from tests.one_process import WITH_ONE_PROCESS
 
 PROCESSOR = AutoProcessor.from_pretrained(HF_MODEL)
 SAMPLING_RATE = 16000
@@ -144,6 +145,7 @@ def read_utterances(output_dir: Path) -> list[dict[str, str]]:
 
 
 @pytest.mark.gpu
+@WITH_ONE_PROCESS
 def test_hypotheses_match_hf(
     utterances: list[dict[str, str]], hf_transcripts: dict[str, str]
 ) -> None:
@@ -154,6 +156,7 @@ def test_hypotheses_match_hf(
 
 
 @pytest.mark.gpu
+@WITH_ONE_PROCESS
 def test_wer_matches_edit_distance(output_dir: Path, utterances: list[dict[str, str]]) -> None:
     """Check that the WER is the word edits of all utterances divided by the reference words."""
     references = [utterance["normalized_reference"].split() for utterance in utterances]
