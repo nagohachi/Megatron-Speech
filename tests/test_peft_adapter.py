@@ -394,15 +394,16 @@ def test_load_rejects_other_rank(
     """Check that an adapter with the model's scale but a smaller rank in the LLM is not loaded."""
     changed_dir = tmp_path / "changed"
     shutil.copytree(adapter_dir, changed_dir)
-    r = ENCODER_LORA_CONFIG.r  # the encoder's rank stays
+    kept_rank = ENCODER_LORA_CONFIG.r  # the encoder's adapters stay as they are
     weights_path = changed_dir / "adapter_model.safetensors"
     weights = {
-        name: (weight[:r] if ".lora_A." in name else weight[:, :r]).contiguous()
+        # A is [rank, num_input_features] and B is [num_output_features, rank].
+        name: weight.narrow(0 if ".lora_A." in name else 1, 0, kept_rank).contiguous()
         for name, weight in load_file(weights_path).items()
     }
     save_file(weights, weights_path)
     config_path = changed_dir / "adapter_config.json"
-    lora_alpha = LLM_LORA_CONFIG.lora_alpha * r / LLM_LORA_CONFIG.r
+    lora_alpha = LLM_LORA_CONFIG.lora_alpha * kept_rank / LLM_LORA_CONFIG.r
     config_path.write_text(
         json.dumps(json.loads(config_path.read_text()) | {"lora_alpha": lora_alpha})
     )
