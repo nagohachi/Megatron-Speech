@@ -60,7 +60,7 @@ def test_peft_config_adapts_layers_of_lora_config(
         for name, module in model.named_modules()
         if hasattr(module, "lora_A")
     }
-    num_layers = {
+    num_layers_per_component = {
         "encoder": hf_config.audio_config.encoder_layers,
         "language_model": hf_config.text_config.num_hidden_layers,
     }
@@ -68,7 +68,7 @@ def test_peft_config_adapts_layers_of_lora_config(
     assert adapted_layer_names == {
         f"{component_prefixes[component]}.layers.{index}.{hf_layer_name}"
         for component in components
-        for index in range(num_layers[component])
+        for index in range(num_layers_per_component[component])
         for target in target_modules
         for hf_layer_name in HF_LAYER_NAMES[component][target]
     }
