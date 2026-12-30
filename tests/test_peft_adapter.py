@@ -144,7 +144,7 @@ def load_peft_model(hf_dir: Path, adapter_dir: Path) -> PeftModel:
 
 
 @pytest.fixture(name="batch", scope="module")
-def build_batch(tensor_parallel_size: int) -> PackedAudioTextBatch:
+def build_batch() -> PackedAudioTextBatch:
     """Pack utterances of each length of ``WAVEFORM_LENGTHS``, of noise, into one row."""
     rng = np.random.default_rng(0)
     builder = Qwen3ASRExampleBuilder(
