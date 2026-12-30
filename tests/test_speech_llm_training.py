@@ -205,6 +205,50 @@ def test_frozen_encoder_keeps_hf_weights(
     assert not torch.equal(checkpoint_projector_weight, hf_projector_weight)
 
 
+def test_lora_trains_adapters_and_keeps_hf_weights(
+    run_training: Callable[..., str], hf_loss: float, hf_dir: Path, tmp_path: Path
+) -> None:
+    """Check that ``model.lora`` starts from the Hugging Face loss and trains only the adapters
+    of the LLM, whose own weights the checkpoint keeps under their names without LoRA."""
+    log = run_training(
+        "model.lora={components: [language_model], r: 4, lora_alpha: 8}",
+        "megatron.train-iters=2",
+        "megatron.bf16=False",
+        "data.valid_shar_dirs=[]",
+        f"megatron.save={tmp_path}",
+    )
+    first_loss = float(re.findall(r"iteration +1/.* lm loss: (\S+) ", log)[0])
+    assert abs(first_loss - hf_loss) / hf_loss < TOLERANCES[torch.float32]
+    checkpoint_dir = tmp_path / "iter_0000002"
+    # Megatron stacks the weights of the layers in one tensor of each name.
+    layer_prefix = "language_model.decoder.layers.self_attention.linear_proj."
+    names = {
+        "embeddings": "language_model.embedding.word_embeddings.weight",
+        "projector": "modality_submodules.audio.input_projections.0.layers.0.weight",
+        "lora_b": f"{layer_prefix}lora_b.0",
+        "base": f"{layer_prefix}weight",
+    }
+    metadata = FileSystemReader(checkpoint_dir).read_metadata().state_dict_metadata
+    checkpoint_weights = {name: torch.empty(metadata[name].size) for name in names.values()}
+    torch.distributed.checkpoint.load(
+        checkpoint_weights, checkpoint_id=checkpoint_dir, no_dist=True
+    )
+    hf_weights = load_file(hf_dir / "model.safetensors")
+    assert torch.equal(
+        checkpoint_weights[names["embeddings"]],
+        hf_weights["model.language_model.embed_tokens.weight"],
+    )
+    assert torch.equal(
+        checkpoint_weights[names["base"]][0],
+        hf_weights["model.language_model.layers.0.self_attn.o_proj.weight"],
+    )
+    assert checkpoint_weights[names["lora_b"]].abs().max() > 0
+    assert not torch.equal(
+        checkpoint_weights[names["projector"]],
+        hf_weights["model.multi_modal_projector.linear_1.weight"],
+    )
+
+
 def test_training_lowers_loss(training_log: str) -> None:
     """Check that each step logs a finite loss and gradient norm and that the loss falls."""
     steps = re.findall(r"iteration +\d+/.* lm loss: (\S+) .* grad norm: (\S+) ", training_log)
