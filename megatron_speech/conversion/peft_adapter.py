@@ -51,8 +51,10 @@ class PeftAdapterConverter:
                 raise ValueError(f"the mappings have no Hugging Face weight for {name}.weight")
             # QKVMapping (q, k, v) and GatedMLPMapping (gate, up) hold several HF names.
             hf_param = mapping.hf_param
-            weight_names = hf_param.values() if isinstance(hf_param, dict) else [hf_param]
-            hf_layer_names[layer] = [name.removesuffix(".weight") for name in weight_names]
+            hf_weight_names = hf_param.values() if isinstance(hf_param, dict) else [hf_param]
+            hf_layer_names[layer] = [
+                hf_weight_name.removesuffix(".weight") for hf_weight_name in hf_weight_names
+            ]
         if not hf_layer_names:
             raise ValueError("the model has no LoRA layer; apply_lora adds them")
         return hf_layer_names
