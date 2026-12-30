@@ -51,9 +51,10 @@ pytestmark = [
 # Limits of ``calc_error``. The bf16 limit is a multiple of the error of PEFT's model in bf16: the
 # small model's own bf16 logits are 4e-2 from its fp64 logits, above the shared tolerance.
 ERROR_LIMITS = {torch.float32: TOLERANCES[torch.float32], torch.bfloat16: 1.5}
-# The LLM and the encoder get different ranks and scales, 2 and 3.
+# The LLM and the encoder get different ranks and scales, 2 and 3. With r=2 in the encoder, too few
+# values decide the bf16 error of its A: of 100 seeds, 24 were above the limit, and 8 with r=8.
 LLM_LORA_CONFIG = LoRAConfig(r=4, lora_alpha=8.0)
-ENCODER_LORA_CONFIG = LoRAConfig(r=2, lora_alpha=6.0)
+ENCODER_LORA_CONFIG = LoRAConfig(r=8, lora_alpha=24.0)
 PROCESSOR = AutoProcessor.from_pretrained(HF_MODEL)
 
 
@@ -444,12 +445,12 @@ def test_load_rejects_other_rank(
     copied_adapter_dir: Path,
 ) -> None:
     """Check that an adapter with the model's scale but a smaller rank in the LLM is not loaded."""
-    kept_rank = ENCODER_LORA_CONFIG.r  # the encoder's adapters stay as they are
+    kept_rank = 2
     weights_path = copied_adapter_dir / SAFETENSORS_WEIGHTS_NAME
     weights = {
         # A is [rank, num_input_features] and B is [num_output_features, rank].
         name: weight.narrow(0 if ".lora_A." in name else 1, 0, kept_rank).contiguous()
-        if ".lora_" in name
+        if ".language_model." in name
         else weight
         for name, weight in load_file(weights_path).items()
     }
