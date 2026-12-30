@@ -58,8 +58,12 @@ PROCESSOR = AutoProcessor.from_pretrained(HF_MODEL)
 
 @dataclass
 class AdapterOutputs:
-    """Logits ``[num_tokens, vocab]`` of the packed row, and the gradients of A and B, whole, by
-    their names in PEFT's adapter file."""
+    """Outputs of the speech LLM or of PEFT's model for the packed row, which the tests compare.
+
+    - ``logits``: ``[num_tokens, vocab]`` logits of the row.
+    - ``gradients``: gradients of every A and B, joined over the tensor parallel ranks, by the
+      names in PEFT's adapter file.
+    """
 
     logits: torch.Tensor
     gradients: dict[str, torch.Tensor]
