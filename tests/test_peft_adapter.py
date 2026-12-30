@@ -51,9 +51,10 @@ pytestmark = [
 # Limits of ``calc_error``. The bf16 limit is a multiple of the error of PEFT's model in bf16: the
 # small model's own bf16 logits are 4e-2 from its fp64 logits, above the shared tolerance.
 ERROR_LIMITS = {torch.float32: TOLERANCES[torch.float32], torch.bfloat16: 1.5}
-# The LLM and the encoder get different ranks and scales, 2 and 3.
+# The LLM and the encoder get different ranks and scales, 2 and 3. With r=2 in the encoder, too few
+# values decide the bf16 error of its A: of 100 seeds, 24 were above the limit, and 8 with r=8.
 LLM_LORA_CONFIG = LoRAConfig(r=4, lora_alpha=8.0)
-ENCODER_LORA_CONFIG = LoRAConfig(r=2, lora_alpha=6.0)
+ENCODER_LORA_CONFIG = LoRAConfig(r=8, lora_alpha=24.0)
 PROCESSOR = AutoProcessor.from_pretrained(HF_MODEL)
 
 
@@ -62,8 +63,8 @@ class AdapterOutputs:
     """Outputs of the speech LLM or of PEFT's model for the packed row, which the tests compare.
 
     - ``logits``: ``[num_tokens, vocab]`` logits of the row.
-    - ``gradients``: gradients of every A and B, joined over the tensor parallel ranks, by the
-      names in PEFT's adapter file.
+    - ``gradients``: gradients of every A and B and of the projector, joined over the tensor
+      parallel ranks, by the names in PEFT's adapter file.
     """
 
     logits: torch.Tensor
@@ -187,7 +188,7 @@ def run_peft_by_utterance(
     reference_model.zero_grad()
     calc_target_loss(row_logits, batch).backward()
     gradients = {
-        name.replace(".default.", "."): param.grad.cpu()
+        name.replace(".modules_to_save", "").replace(".default.", "."): param.grad.cpu()
         for name, param in reference_model.named_parameters()
         if param.requires_grad
     }
@@ -229,7 +230,7 @@ def calc_model_outputs(
     """Run the model under test on the packed row, as training does, and backpropagate."""
 
     def export_gradients() -> dict[str, torch.Tensor]:
-        """Write the gradients of A and B, in place of their values, as an adapter and read it.
+        """Write the gradients of the trained weights, in place of the values, as an adapter.
 
         DistributedDataParallel accumulates the gradients in fp32 in ``main_grad``, from which the
         optimizer reads them; ``grad`` is empty after the backward pass.
@@ -306,7 +307,7 @@ def test_gradients_match_peft(
     bf16_references: list[AdapterOutputs],
     dtype: torch.dtype,
 ) -> None:
-    """Check that every A and B gets the gradient of its counterpart in PEFT's model."""
+    """Check that every trained weight gets the gradient of its counterpart in PEFT's model."""
     assert model_outputs.gradients.keys() == reference.gradients.keys()
     errors = {
         name: calc_error(
@@ -350,25 +351,65 @@ def test_load_restores_adapter(
     converter: PeftAdapterConverter,
     tmp_path: Path,
 ) -> None:
-    """Check that an adapter written by PEFT gives back every A and B exactly."""
+    """Check that an adapter written by PEFT gives back every trained weight exactly."""
     peft_dir = take_rank0_path(tmp_path)
     if torch.distributed.get_rank() == 0:
         peft_model.save_pretrained(peft_dir)
     torch.distributed.barrier()
-    adapter_params = {name: param for name, param in model.named_parameters() if ".lora_" in name}
-    saved_params = {name: param.detach().clone() for name, param in adapter_params.items()}
+    trained_params = {
+        name: param for name, param in model.named_parameters() if param.requires_grad
+    }
+    saved_params = {name: param.detach().clone() for name, param in trained_params.items()}
     with torch.no_grad():
-        for param in adapter_params.values():
+        for param in trained_params.values():
             param.zero_()
     converter.load_adapter(unwrap_model(model), peft_dir)
-    for name, param in adapter_params.items():
+    for name, param in trained_params.items():
         assert torch.equal(param, saved_params[name]), name
+
+
+def test_save_rejects_trained_tied_embeddings(
+    model: DistributedDataParallel,
+    converter: PeftAdapterConverter,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check that an adapter that PEFT would load with the old output layer is not written."""
+    speech_llm = unwrap_model(model)
+    [embeddings] = [
+        param
+        for name, param in speech_llm.named_parameters()
+        if name.endswith("word_embeddings.weight")
+    ]
+    monkeypatch.setattr(embeddings, "requires_grad", True)
+    with pytest.raises(ValueError, match="trained embeddings that the output layer shares"):
+        converter.save_adapter(speech_llm, tmp_path / "adapter")
+    assert not (tmp_path / "adapter").exists()
 
 
 @pytest.fixture(name="copied_adapter_dir")
 def copy_adapter(adapter_dir: Path, tmp_path: Path) -> Path:
     """Copy the written adapter for a test that changes it."""
     return Path(shutil.copytree(adapter_dir, tmp_path / "adapter"))
+
+
+def test_load_keeps_weights_that_adapter_lacks(
+    model: DistributedDataParallel, converter: PeftAdapterConverter, copied_adapter_dir: Path
+) -> None:
+    """Check that an adapter with only A and B restores them and leaves the trained projector."""
+    weights_path = copied_adapter_dir / SAFETENSORS_WEIGHTS_NAME
+    lora_weights = {
+        name: weight for name, weight in load_file(weights_path).items() if ".lora_" in name
+    }
+    save_file(lora_weights, weights_path)
+    saved_params = {name: param.detach().clone() for name, param in model.named_parameters()}
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if ".lora_" in name:
+                param.zero_()
+    converter.load_adapter(unwrap_model(model), copied_adapter_dir)
+    for name, param in model.named_parameters():
+        assert torch.equal(param, saved_params[name]), name
 
 
 def change_adapter_config(directory: Path, changed_settings: dict[str, float | bool]) -> None:
@@ -404,11 +445,13 @@ def test_load_rejects_other_rank(
     copied_adapter_dir: Path,
 ) -> None:
     """Check that an adapter with the model's scale but a smaller rank in the LLM is not loaded."""
-    kept_rank = ENCODER_LORA_CONFIG.r  # the encoder's adapters stay as they are
+    kept_rank = LLM_LORA_CONFIG.r // 2
     weights_path = copied_adapter_dir / SAFETENSORS_WEIGHTS_NAME
     weights = {
         # A is [rank, num_input_features] and B is [num_output_features, rank].
         name: weight.narrow(0 if ".lora_A." in name else 1, 0, kept_rank).contiguous()
+        if ".language_model." in name
+        else weight
         for name, weight in load_file(weights_path).items()
     }
     save_file(weights, weights_path)
