@@ -168,7 +168,7 @@ def calc_target_loss(row_logits: torch.Tensor, batch: PackedAudioTextBatch) -> t
     return (losses * batch.loss_mask[0].cuda()).sum()
 
 
-def run_reference(
+def run_peft_by_utterance(
     reference_model: PeftModel, batch: PackedAudioTextBatch, mels: list[torch.Tensor]
 ) -> AdapterOutputs:
     """Run the utterances of the row one by one through a model of PEFT and backpropagate."""
@@ -190,18 +190,18 @@ def run_reference(
 
 
 @pytest.fixture(name="reference", scope="module")
-def calc_reference_outputs(
+def run_peft_fp64(
     peft_model: PeftModel, batch: PackedAudioTextBatch, mels: list[torch.Tensor]
 ) -> AdapterOutputs:
     """Run a copy of PEFT's model in fp64.
 
     In fp32, SDPA's error reaches 2e-5 in the gradients of the encoder, above the fp32 limit.
     """
-    return run_reference(copy.deepcopy(peft_model).to(torch.float64), batch, mels)
+    return run_peft_by_utterance(copy.deepcopy(peft_model).to(torch.float64), batch, mels)
 
 
 @pytest.fixture(name="bf16_references", scope="module")
-def calc_bf16_reference_outputs(
+def run_peft_bf16(
     peft_model: PeftModel, batch: PackedAudioTextBatch, mels: list[torch.Tensor]
 ) -> list[AdapterOutputs]:
     """Run a copy of PEFT's model in bf16 with SDPA and with eager attention."""
@@ -209,7 +209,7 @@ def calc_bf16_reference_outputs(
     references = []
     for attn_implementation in ("sdpa", "eager"):
         bf16_model.get_base_model().set_attn_implementation(attn_implementation)
-        references.append(run_reference(bf16_model, batch, mels))
+        references.append(run_peft_by_utterance(bf16_model, batch, mels))
     return references
 
 
