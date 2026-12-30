@@ -152,13 +152,10 @@ def main(argv: list[str] | None = None) -> None:
 
     summary = calc_summary()
     write_results()
-    logger.info(
-        "WER of %s with the adapter %s on %s: %.2f%%",
-        args.model,
-        args.adapter,
-        args.shar_dir,
-        100 * summary["wer"],
-    )
+    model_description = args.model
+    if args.adapter is not None:
+        model_description += f" with the adapter {args.adapter}"
+    logger.info("WER of %s on %s: %.2f%%", model_description, args.shar_dir, 100 * summary["wer"])
 
 
 if __name__ == "__main__":
