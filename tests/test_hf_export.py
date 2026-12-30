@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 LORA_CONFIG = ComponentLoRAConfig(r=4, lora_alpha=8.0, components=("language_model",))
 WITHOUT_LORA = pytest.mark.parametrize("lora_config", [None], ids=["full"], scope="module")
 WITH_LORA = pytest.mark.parametrize("lora_config", [LORA_CONFIG], ids=["lora"], scope="module")
+WITH_AND_WITHOUT_LORA = pytest.mark.parametrize(
+    "lora_config", [None, LORA_CONFIG], ids=["full", "lora"], scope="module"
+)
 HF_CONFIG = Qwen3ASRConfig(
     audio_config={
         "num_mel_bins": 32,
@@ -197,7 +200,7 @@ def test_exported_adapter_restores_trained_components(
 
 @pytest.mark.gpu
 @WITH_MODULE_SCOPED_DTYPES
-@pytest.mark.parametrize("lora_config", [None, LORA_CONFIG], ids=["full", "lora"], scope="module")
+@WITH_AND_WITHOUT_LORA
 def test_exported_logits_match_model(
     exported_dir: Path,
     model: MimoModel,
