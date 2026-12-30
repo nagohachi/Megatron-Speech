@@ -17,12 +17,30 @@ from megatron_speech.peft.lora import LoRALinear
 WEIGHT_NAME_PREFIX = "base_model.model."
 
 
+def _get_hf_weight_names(mapping: MegatronParamMapping) -> dict[str, str]:
+    """Return the names of the Hugging Face weights of ``mapping``, by the projection they are for.
+
+    The projection of a mapping to a single weight is ``""``.
+    """
+    hf_param = mapping.hf_param
+    return hf_param if isinstance(hf_param, dict) else {"": hf_param}
+
+
+def _get_tied_embeddings(model: torch.nn.Module) -> torch.nn.Parameter | None:
+    """Return the embeddings of the LLM of ``model`` if its output layer shares them."""
+    language_model = model.language_model
+    if not language_model.share_embeddings_and_output_weights:
+        return None
+    return language_model.embedding.word_embeddings.weight
+
+
 class PeftAdapterConverter:
     """Converter of the LoRA of a trained model to and from an adapter of Hugging Face PEFT.
 
     The adapter is the directory that ``PeftModel.from_pretrained`` reads: the settings in
-    ``adapter_config.json`` and A and B of each projection in ``adapter_model.safetensors``. The
-    weights of the base model are not in it.
+    ``adapter_config.json`` and the weights in ``adapter_model.safetensors``. These are A and B of
+    each projection and the weights that are trained without LoRA, such as those of a projector
+    that is not frozen, which PEFT calls ``modules_to_save``. The frozen weights are not in it.
     """
 
     def __init__(self, mappings: list[MegatronParamMapping]) -> None:
@@ -51,23 +69,74 @@ class PeftAdapterConverter:
             if mapping is None:
                 raise ValueError(f"the mappings have no Hugging Face weight for {name}.weight")
             # QKVMapping (q, k, v) and GatedMLPMapping (gate, up) hold several HF names.
-            hf_param = mapping.hf_param
-            hf_weight_names = hf_param.values() if isinstance(hf_param, dict) else [hf_param]
             hf_layer_names[layer] = [
-                hf_weight_name.removesuffix(".weight") for hf_weight_name in hf_weight_names
+                hf_weight_name.removesuffix(".weight")
+                for hf_weight_name in _get_hf_weight_names(mapping).values()
             ]
         if not hf_layer_names:
             raise ValueError("the model has no LoRA layer; apply_lora adds them")
         return hf_layer_names
 
-    @torch.no_grad()
-    def save_adapter(self, model: torch.nn.Module, path: Path) -> None:
-        """Write the LoRA of ``model`` in the directory ``path`` as an adapter of PEFT.
+    def find_trained_param_mappings(
+        self, model: torch.nn.Module
+    ) -> dict[str, MegatronParamMapping]:
+        """Find the mapping of each parameter of ``model`` that is trained without LoRA.
 
-        Every rank calls this, since gathering A and B over the tensor parallel ranks is
-        collective; rank 0 writes the files, and every rank returns once they are written.
+        The embeddings that the output layer shares are left out: PEFT's ``modules_to_save`` cannot
+        hold them, since it would leave the output layer as it was.
+
+        Returns
+        -------
+        dict[str, MegatronParamMapping]
+            Mappings by the name of the parameter in ``model``.
+
+        Raises
+        ------
+        ValueError
+            When a trained parameter is not in the table.
         """
-        weights, lora_ranks, lora_alphas = {}, {}, {}
+        tied_embeddings = _get_tied_embeddings(model)
+        param_mappings = {}
+        for name, param in model.named_parameters():
+            if not param.requires_grad or ".lora_" in name or param is tied_embeddings:
+                continue
+            mapping = self.registry.megatron_to_hf_lookup(name)
+            if mapping is None:
+                raise ValueError(f"the mappings have no Hugging Face weight for {name}")
+            param_mappings[name] = mapping
+        return param_mappings
+
+    @torch.no_grad()
+    def save_adapter(
+        self, model: torch.nn.Module, path: Path, base_model_name_or_path: str | None = None
+    ) -> None:
+        """Write the trained weights of ``model`` in the directory ``path`` as an adapter of PEFT.
+
+        Every rank calls this, since gathering the weights over the tensor parallel ranks is
+        collective; rank 0 writes the files, and every rank returns once they are written.
+
+        Parameters
+        ----------
+        model
+            Model with LoRA, whose parameters with ``requires_grad`` are written.
+        path
+            Directory to write.
+        base_model_name_or_path
+            Hugging Face model that the training started from, which the adapter names so that
+            ``AutoPeftModel`` finds it.
+
+        Raises
+        ------
+        ValueError
+            When the model trains embeddings that the output layer shares.
+        """
+        tied_embeddings = _get_tied_embeddings(model)
+        if tied_embeddings is not None and tied_embeddings.requires_grad:
+            raise ValueError(
+                "an adapter of PEFT cannot hold trained embeddings that the output layer shares; "
+                "freeze the LLM or adapt it with LoRA"
+            )
+        weights, lora_ranks, lora_alphas, trained_layer_names = {}, {}, {}, set()
 
         def build_peft_config() -> LoraConfig:
             """Build PEFT's settings, with the most common rank and alpha as the defaults."""
@@ -84,6 +153,8 @@ class PeftAdapterConverter:
                 alpha_pattern={
                     name: alpha for name, alpha in lora_alphas.items() if alpha != default_alpha
                 },
+                modules_to_save=sorted(trained_layer_names) or None,
+                base_model_name_or_path=base_model_name_or_path,
                 inference_mode=True,
             )
 
@@ -106,6 +177,13 @@ class PeftAdapterConverter:
                 weights[f"{prefix}.lora_B.weight"] = projection_b.contiguous().cpu()
                 lora_ranks[hf_name] = layer.r
                 lora_alphas[hf_name] = layer.scale * layer.r
+        for name, mapping in self.find_trained_param_mappings(model).items():
+            parent_module = model.get_submodule(name.rpartition(".")[0])
+            # Rank 0 gets the whole weights, and the other ranks an empty dict.
+            hf_weights = mapping.megatron_to_hf(model.get_parameter(name), parent_module)
+            for hf_name, weight in hf_weights.items():
+                weights[f"{WEIGHT_NAME_PREFIX}{hf_name}"] = weight.contiguous().cpu()
+                trained_layer_names.add(hf_name.rpartition(".")[0])
         if torch.distributed.get_rank() == 0:
             path.mkdir(parents=True, exist_ok=True)
             build_peft_config().save_pretrained(path)
@@ -114,17 +192,27 @@ class PeftAdapterConverter:
 
     @torch.no_grad()
     def load_adapter(self, model: torch.nn.Module, path: Path) -> None:
-        """Copy the adapter of PEFT in the directory ``path`` into the LoRA layers of ``model``.
+        """Copy the adapter of PEFT in the directory ``path`` into the trained weights of ``model``.
+
+        As in PEFT, the weights without LoRA that the adapter does not have stay as they are.
 
         Raises
         ------
         ValueError
-            When the adapter and the LoRA layers do not cover the same layers with the same rank
-            and scale. ``model`` is then left unchanged.
+            When the adapter lacks A or B of a LoRA layer, has weights that the model does not
+            train, or has another rank or scale. ``model`` is then left unchanged.
         """
         peft_config = LoraConfig.from_pretrained(path)
         weights = load_file(path / SAFETENSORS_WEIGHTS_NAME)
         hf_layer_names = self.find_hf_layer_names(model)
+        param_mappings = {
+            name: mapping
+            for name, mapping in self.find_trained_param_mappings(model).items()
+            if any(
+                f"{WEIGHT_NAME_PREFIX}{hf_name}" in weights
+                for hf_name in _get_hf_weight_names(mapping).values()
+            )
+        }
 
         def check_adapter() -> None:
             """Compare the layers, the ranks and the scales of the adapter with the model's."""
@@ -136,11 +224,16 @@ class PeftAdapterConverter:
                 for hf_name in hf_names
                 for suffix in ("lora_A", "lora_B")
             }
+            for mapping in param_mappings.values():
+                expected_names.update(
+                    f"{WEIGHT_NAME_PREFIX}{hf_name}"
+                    for hf_name in _get_hf_weight_names(mapping).values()
+                )
             different_names = sorted(expected_names ^ weights.keys())
             if different_names:
                 raise ValueError(
                     f"{len(different_names)} weights are only in the adapter {path} or only in "
-                    f"the model, such as {different_names[0]}"
+                    f"the trained weights of the model, such as {different_names[0]}"
                 )
             for layer, hf_names in hf_layer_names.items():
                 for hf_name in hf_names:
@@ -177,3 +270,12 @@ class PeftAdapterConverter:
             layer.lora_a.copy_(lora_a)
             for param, projection_b in zip(layer.lora_b, lora_b, strict=True):
                 param.copy_(projection_b)
+        for name, mapping in param_mappings.items():
+            hf_weights = {
+                projection: weights[f"{WEIGHT_NAME_PREFIX}{hf_name}"]
+                for projection, hf_name in _get_hf_weight_names(mapping).items()
+            }
+            parent_module = model.get_submodule(name.rpartition(".")[0])
+            # A mapping to a single weight takes the tensor itself.
+            megatron_weight = mapping.hf_to_megatron(hf_weights.get("", hf_weights), parent_module)
+            model.get_parameter(name).copy_(megatron_weight)
