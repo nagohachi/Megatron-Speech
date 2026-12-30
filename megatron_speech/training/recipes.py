@@ -28,6 +28,7 @@ from megatron.training.arguments import parse_and_validate_args
 from megatron.training.config import DataConfig, PretrainConfigContainer
 from megatron.training.global_vars import get_run_config, set_run_config
 from megatron.training.models.base import ModelConfig
+from peft.utils import CONFIG_NAME
 from torch.utils.data import Dataset
 from transformers import AutoConfig, AutoProcessor, Qwen3ASRConfig
 
@@ -221,7 +222,8 @@ class SpeechLLMRecipe(Recipe):
             Qwen3-ASR, when a component has another type than the checkpoint's, when
             ``data.language`` is missing, when ``data.force_language`` is no bool, or when
             ``AudioTextDataConfig`` rejects the other settings of ``data``, or when
-            ``model.lora_adapter`` is set without ``model.lora`` or is not a path.
+            ``model.lora_adapter`` is set without ``model.lora`` or is not the directory of a PEFT
+            adapter.
         """
 
         def load_hf_config() -> Qwen3ASRConfig:
@@ -267,6 +269,11 @@ class SpeechLLMRecipe(Recipe):
         if lora_adapter is not None and "lora" not in cfg["model"]:
             raise ValueError("model.lora_adapter needs model.lora, which adds the LoRA layers")
         self.lora_adapter = None if lora_adapter is None else Path(lora_adapter)
+        if self.lora_adapter is not None and not (self.lora_adapter / CONFIG_NAME).is_file():
+            raise ValueError(
+                f"model.lora_adapter={lora_adapter} is not the directory of a PEFT adapter: it has "
+                f"no {CONFIG_NAME}"
+            )
         data_section = dict(cfg["data"])
         self.language = data_section.pop("language", None)
         if not isinstance(self.language, str):
