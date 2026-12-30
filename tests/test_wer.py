@@ -7,7 +7,7 @@ import soundfile as sf
 import torch
 from lhotse import CutSet, Recording, SupervisionSegment
 from lhotse.cut import Cut
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, PeftModel, get_peft_model
 from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
 
 from megatron_speech.data.recipes import RECIPES
@@ -136,6 +136,26 @@ def build_shar(
     return shar_dir
 
 
+@pytest.fixture(name="peft_model")
+def build_peft_model(model_dir: Path) -> PeftModel:
+    """Add an adapter with random weights to the model of ``model_dir``.
+
+    The adapter has LoRA of the LLM and, in ``modules_to_save``, the weights of the projector.
+    """
+    peft_model = get_peft_model(
+        Qwen3ASRForConditionalGeneration.from_pretrained(model_dir),
+        LoraConfig(
+            target_modules=r".*language_model.*\.(q_proj|v_proj)",
+            modules_to_save=["multi_modal_projector"],
+        ),
+    )
+    torch.manual_seed(1)
+    for param in peft_model.parameters():
+        if param.requires_grad:
+            torch.nn.init.normal_(param, std=0.2)
+    return peft_model
+
+
 @pytest.fixture(name="output_dir", scope="module")
 def build_wer_output(
     model_dir: Path, shar_dir: Path, tmp_path_factory: pytest.TempPathFactory
@@ -166,27 +186,14 @@ def test_hypotheses_match_hf(
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
 def test_adapter_matches_merged_weights(
+    peft_model: PeftModel,
     model_dir: Path,
     shar_dir: Path,
     waveforms: dict[str, np.ndarray],
     hf_transcripts: dict[str, str],
     tmp_path: Path,
 ) -> None:
-    """Check that an adapter transcribes as the model with the weights of the adapter merged.
-
-    The adapter has LoRA of the LLM and, in ``modules_to_save``, the weights of the projector.
-    """
-    peft_model = get_peft_model(
-        Qwen3ASRForConditionalGeneration.from_pretrained(model_dir),
-        LoraConfig(
-            target_modules=r".*language_model.*\.(q_proj|v_proj)",
-            modules_to_save=["multi_modal_projector"],
-        ),
-    )
-    torch.manual_seed(1)
-    for param in peft_model.parameters():
-        if param.requires_grad:
-            torch.nn.init.normal_(param, std=0.2)
+    """Check that an adapter transcribes as the model with the weights of the adapter merged."""
     adapter_dir = tmp_path / "adapter"
     peft_model.save_pretrained(adapter_dir)
     merged_transcripts = run_reference(peft_model.merge_and_unload(), waveforms)
@@ -199,6 +206,39 @@ def test_adapter_matches_merged_weights(
         utterances = [json.loads(line) for line in utterances_file]
     hypotheses = {utterance["id"]: utterance["hypothesis"] for utterance in utterances}
     assert hypotheses == merged_transcripts
+
+
+@pytest.mark.gpu
+@WITH_ONE_PROCESS
+def test_adapter_keeps_bf16(
+    peft_model: PeftModel,
+    model_dir: Path,
+    shar_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check that a bf16 model transcribes with an adapter in bf16, as in training."""
+    bf16_model_dir, adapter_dir = tmp_path / "model", tmp_path / "adapter"
+    Qwen3ASRForConditionalGeneration.from_pretrained(
+        model_dir, dtype=torch.bfloat16
+    ).save_pretrained(bf16_model_dir)
+    PROCESSOR.save_pretrained(bf16_model_dir)
+    peft_model.save_pretrained(adapter_dir)
+    generate = Qwen3ASRForConditionalGeneration.generate
+    param_dtypes = {}
+
+    def record_param_dtypes(
+        model: Qwen3ASRForConditionalGeneration, **inputs: torch.Tensor
+    ) -> torch.Tensor:
+        """Record the dtypes of the parameters of ``model`` and generate the transcripts."""
+        param_dtypes.update({name: param.dtype for name, param in model.named_parameters()})
+        return generate(model, **inputs)
+
+    monkeypatch.setattr(Qwen3ASRForConditionalGeneration, "generate", record_param_dtypes)
+    paths = [str(path) for path in (bf16_model_dir, shar_dir, tmp_path / "output")]
+    main(["librispeech", *paths, "--adapter", str(adapter_dir)])
+    assert any("lora_A" in name for name in param_dtypes)
+    assert set(param_dtypes.values()) == {torch.bfloat16}
 
 
 @pytest.mark.gpu
