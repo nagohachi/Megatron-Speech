@@ -87,15 +87,17 @@ def build_training_command(
     """Build a function that trains the small model in new processes and returns the log.
 
     The function takes overrides of the run config, such as ``megatron.train-iters=2``, and the
-    number of tensor parallel ranks.
+    numbers of tensor parallel and data parallel ranks.
     """
     config_path = tmp_path_factory.mktemp("run") / "run.yaml"
     config_path.write_text(yaml.safe_dump(run_config))
 
-    def run_training(*overrides: str, tensor_parallel_size: int = 1) -> str:
+    def run_training(
+        *overrides: str, tensor_parallel_size: int = 1, data_parallel_size: int = 1
+    ) -> str:
         """Train with ``overrides`` and return what the training logs."""
         command = [sys.executable, "-m", "torch.distributed.run", "--standalone"]
-        command += ["--nproc-per-node", str(tensor_parallel_size)]
+        command += ["--nproc-per-node", str(tensor_parallel_size * data_parallel_size)]
         command += ["-m", "megatron_speech.training.train", "--config", str(config_path)]
         command += [f"megatron.tensor-model-parallel-size={tensor_parallel_size}", *overrides]
         # The tests of other modules leave up to 46 GB in this process's cache.
@@ -388,6 +390,24 @@ def test_lora_trains_projector(lora_training: LoRATraining, hf_dir: Path) -> Non
     assert not torch.equal(
         lora_training.checkpoint_weights["projector"], hf_weight.to(lora_training.dtype)
     )
+
+
+def test_lora_resumes_with_data_parallel_ranks(
+    run_training: Callable[..., str], tmp_path: Path
+) -> None:
+    """Check that two data parallel ranks save a checkpoint with LoRA and train on from it."""
+    if torch.cuda.device_count() < 2:
+        pytest.skip("needs a GPU for each data parallel rank")
+    overrides = [
+        "model.lora={components: [encoder, language_model], r: 4, lora_alpha: 8}",
+        "data.valid_shar_dirs=[]",
+        f"megatron.save={tmp_path}",
+        f"megatron.load={tmp_path}",
+        "megatron.override-opt-param-scheduler=True",
+    ]
+    run_training("megatron.train-iters=1", *overrides, data_parallel_size=2)
+    resumed_log = run_training("megatron.train-iters=2", *overrides, data_parallel_size=2)
+    assert re.findall(r"iteration +(\d+)/", resumed_log) == ["2"]
 
 
 def test_training_lowers_loss(training_log: str) -> None:

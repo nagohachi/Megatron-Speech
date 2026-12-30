@@ -16,7 +16,10 @@ from megatron.core.tensor_parallel import (
 )
 from megatron.core.tensor_parallel.layers import set_tensor_model_parallel_attributes
 from megatron.core.transformer import TransformerConfig
-from megatron.core.transformer.utils import make_sharded_tensors_for_checkpoint
+from megatron.core.transformer.utils import (
+    ensure_metadata_has_dp_cp_group,
+    make_sharded_tensors_for_checkpoint,
+)
 
 # Linear layers of Megatron's transformer layers that LoRA adapts.
 LORA_TARGET_MODULES = ("linear_qkv", "linear_proj", "linear_fc1", "linear_fc2")
@@ -252,6 +255,7 @@ class LoRALinear(torch.nn.Module):
         that Megatron's MLP finds a gated linear_fc1 by its keys and saves it as it does without
         LoRA. ``_load_from_state_dict`` moves these keys under ``base.`` when the state loads.
         """
+        metadata = ensure_metadata_has_dp_cp_group(metadata)
         sharded_state = self.base.sharded_state_dict(prefix, sharded_offsets, metadata)
         adapter_state = {"lora_a": self.lora_a} | {
             f"lora_b.{index}": lora_b for index, lora_b in enumerate(self.lora_b)
@@ -267,6 +271,8 @@ class LoRALinear(torch.nn.Module):
                 tensor_parallel_axes,
                 sharded_offsets,
                 tp_group=self.base.tp_group,
+                # Without the group, every data parallel rank would save A and B as the main copy.
+                dp_cp_group=metadata["dp_cp_group"],
             )
         )
         return sharded_state
