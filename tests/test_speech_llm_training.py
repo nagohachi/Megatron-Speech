@@ -298,12 +298,15 @@ def test_lora_keeps_weights_of_adapted_components(
 ) -> None:
     """Check that the components with LoRA keep the Hugging Face weights under their names."""
     hf_weights = load_file(hf_dir / "model.safetensors")
-    for role in ("llm_embeddings", "llm_linear_proj", "encoder_linear_proj"):
-        checkpoint_weight = lora_training.checkpoint_weights[role]
-        if role != "llm_embeddings":
-            checkpoint_weight = checkpoint_weight[0]
+    checkpoint_weights = lora_training.checkpoint_weights
+    assert torch.equal(
+        checkpoint_weights["llm_embeddings"],
+        hf_weights[HF_NAMES["llm_embeddings"]].to(lora_training.dtype),
+    )
+    for role in ("llm_linear_proj", "encoder_linear_proj"):
+        # The checkpoint stacks the layers; HF_NAMES name the weight of layer 0.
         hf_weight = hf_weights[HF_NAMES[role]].to(lora_training.dtype)
-        assert torch.equal(checkpoint_weight, hf_weight), role
+        assert torch.equal(checkpoint_weights[role][0], hf_weight), role
 
 
 @WITH_LORA_TRAINING_DTYPES
