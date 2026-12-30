@@ -15,6 +15,7 @@ from megatron.core.tensor_parallel import (
     reduce_scatter_to_sequence_parallel_region,
 )
 from megatron.core.tensor_parallel.layers import set_tensor_model_parallel_attributes
+from megatron.core.transformer import TransformerConfig
 from megatron.core.transformer.utils import make_sharded_tensors_for_checkpoint
 
 # Linear layers of Megatron's transformer layers that LoRA adapts.
@@ -45,6 +46,11 @@ class LoRAConfig:
                 f"target_modules={self.target_modules} has {sorted(unknown_modules)}, which are "
                 f"not in {LORA_TARGET_MODULES}"
             )
+
+
+def _calc_num_query_groups_per_rank(config: TransformerConfig, tp_size: int) -> int:
+    """Return the number of query groups whose q, k and v linear_qkv holds on one rank."""
+    return (config.num_query_groups or config.num_attention_heads) // tp_size
 
 
 class LoRALinear(torch.nn.Module):
@@ -98,16 +104,15 @@ class LoRALinear(torch.nn.Module):
         tp_size = base.tp_size
         num_output_features, num_input_features = base.weight.shape
         self.name = name
-        num_query_groups = self.config.num_query_groups or self.config.num_attention_heads
-        # linear_qkv holds q, k and v of each query group on this rank one after another.
-        self.num_query_groups_per_rank = num_query_groups // tp_size
 
         def list_output_sizes() -> list[int]:
             """List the output features on this rank of each projection of the base."""
             if name == "linear_qkv":
-                heads_per_group = self.config.num_attention_heads // num_query_groups
-                kv_size = self.num_query_groups_per_rank * self.config.kv_channels
-                return [heads_per_group * kv_size, kv_size, kv_size]
+                q_size = self.config.num_attention_heads // tp_size * self.config.kv_channels
+                kv_size = (
+                    _calc_num_query_groups_per_rank(self.config, tp_size) * self.config.kv_channels
+                )
+                return [q_size, kv_size, kv_size]
             if name == "linear_fc1" and self.config.gated_linear_unit:
                 return [num_output_features // 2] * 2
             return [num_output_features]
@@ -210,8 +215,11 @@ class LoRALinear(torch.nn.Module):
                 return torch.cat(projection_outputs, dim=-1)
             # Megatron's linear_qkv holds q, k and v of one query group after another.
             leading_shape = projection_outputs[0].shape[:-1]
+            num_query_groups_per_rank = _calc_num_query_groups_per_rank(
+                self.config, self.base.tp_size
+            )
             grouped_outputs = [
-                projection_output.reshape(*leading_shape, self.num_query_groups_per_rank, -1)
+                projection_output.reshape(*leading_shape, num_query_groups_per_rank, -1)
                 for projection_output in projection_outputs
             ]
             return torch.cat(grouped_outputs, dim=-1).reshape(*leading_shape, -1)
