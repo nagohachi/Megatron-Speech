@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from itertools import islice, pairwise
 from pathlib import Path
 
@@ -24,11 +25,15 @@ from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.recipes import SpeechLLMRecipe
 from tests.hf_audio_inputs import build_hf_audio_inputs
 from tests.noise_shar import write_noise_shar
-from tests.numerical_error import TOLERANCES, WITH_DTYPES
+from tests.numerical_error import TOLERANCES, WITH_DTYPES, WITH_MODULE_SCOPED_DTYPES
 from tests.one_process import WITH_ONE_PROCESS
 from tests.small_hf_checkpoint import save_small_hf_checkpoint
 
 logger = logging.getLogger(__name__)
+# In module scope, the LoRA tests of a dtype and a TP size share one training.
+WITH_TP_SIZES = pytest.mark.parametrize(
+    "tensor_parallel_size", [1, 2], ids=["tp1", "tp2"], scope="module"
+)
 
 pytestmark = [pytest.mark.gpu, WITH_ONE_PROCESS]
 
@@ -155,7 +160,7 @@ def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
 
 
 @WITH_DTYPES
-@pytest.mark.parametrize("tensor_parallel_size", [1, 2], ids=["tp1", "tp2"])
+@WITH_TP_SIZES
 def test_first_loss_matches_hf(
     run_training: Callable[..., str],
     hf_loss: float,
@@ -203,6 +208,121 @@ def test_frozen_encoder_keeps_hf_weights(
     hf_projector_weight = hf_weights["model.multi_modal_projector.linear_1.weight"]
     assert torch.equal(checkpoint_encoder_weight, hf_encoder_weight)
     assert not torch.equal(checkpoint_projector_weight, hf_projector_weight)
+
+
+@dataclass
+class LoRATraining:
+    """Result of the LoRA training that the tests of LoRA read.
+
+    It holds the dtype, the loss of the first of the two steps, and the weights of
+    ``LORA_CHECKPOINT_NAMES`` in the saved checkpoint, keyed by their roles.
+    """
+
+    dtype: torch.dtype
+    first_loss: float
+    checkpoint_weights: dict[str, torch.Tensor]
+
+
+# Megatron stacks the weights of the layers in one tensor of each name.
+LLM_LINEAR_PROJ = "language_model.decoder.layers.self_attention.linear_proj."
+ENCODER_LINEAR_PROJ = (
+    "modality_submodules.audio.encoders.encoder.transformer.layers.self_attention.linear_proj."
+)
+# Names in the checkpoint, and in the Hugging Face checkpoint for those that it holds.
+LORA_CHECKPOINT_NAMES = {
+    "llm_embeddings": "language_model.embedding.word_embeddings.weight",
+    "llm_linear_proj": f"{LLM_LINEAR_PROJ}weight",
+    "llm_lora_b": f"{LLM_LINEAR_PROJ}lora_b.0",
+    "encoder_linear_proj": f"{ENCODER_LINEAR_PROJ}weight",
+    "encoder_lora_b": f"{ENCODER_LINEAR_PROJ}lora_b.0",
+    "projector": "modality_submodules.audio.input_projections.0.layers.0.weight",
+}
+HF_NAMES = {
+    "llm_embeddings": "model.language_model.embed_tokens.weight",
+    "llm_linear_proj": "model.language_model.layers.0.self_attn.o_proj.weight",
+    "encoder_linear_proj": "model.audio_tower.layers.0.self_attn.out_proj.weight",
+    "projector": "model.multi_modal_projector.linear_1.weight",
+}
+
+
+@pytest.fixture(name="lora_training", scope="module")
+def train_with_lora(
+    dtype: torch.dtype,
+    tensor_parallel_size: int,
+    run_training: Callable[..., str],
+    tmp_path_factory: pytest.TempPathFactory,
+) -> LoRATraining:
+    """Train two steps with LoRA on the encoder and the LLM and read the saved checkpoint."""
+    if torch.cuda.device_count() < tensor_parallel_size:
+        pytest.skip("needs a GPU for each tensor parallel rank")
+    save_dir = tmp_path_factory.mktemp("lora")
+    log = run_training(
+        "model.lora={components: [encoder, language_model], r: 4, lora_alpha: 8}",
+        "megatron.train-iters=2",
+        f"megatron.bf16={dtype == torch.bfloat16}",
+        "data.valid_shar_dirs=[]",
+        f"megatron.save={save_dir}",
+        tensor_parallel_size=tensor_parallel_size,
+    )
+    checkpoint_dir = save_dir / "iter_0000002"
+    metadata = FileSystemReader(checkpoint_dir).read_metadata().state_dict_metadata
+    checkpoint_weights = {
+        name: torch.empty(metadata[name].size, dtype=dtype)
+        for name in LORA_CHECKPOINT_NAMES.values()
+    }
+    torch.distributed.checkpoint.load(
+        checkpoint_weights, checkpoint_id=checkpoint_dir, no_dist=True
+    )
+    return LoRATraining(
+        dtype,
+        float(re.findall(r"iteration +1/.* lm loss: (\S+) ", log)[0]),
+        {role: checkpoint_weights[name] for role, name in LORA_CHECKPOINT_NAMES.items()},
+    )
+
+
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
+def test_lora_starts_from_hf_loss(lora_training: LoRATraining, hf_loss: float) -> None:
+    """Check that the first loss with LoRA, whose B is 0, is Hugging Face's."""
+    error = abs(lora_training.first_loss - hf_loss) / hf_loss
+    logger.info("%s with LoRA: first loss relative error %.2e", lora_training.dtype, error)
+    assert error < TOLERANCES[lora_training.dtype]
+
+
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
+def test_lora_keeps_weights_of_adapted_components(
+    lora_training: LoRATraining, hf_dir: Path
+) -> None:
+    """Check that the components with LoRA keep the Hugging Face weights under their names."""
+    hf_weights = load_file(hf_dir / "model.safetensors")
+    checkpoint_weights = lora_training.checkpoint_weights
+    assert torch.equal(
+        checkpoint_weights["llm_embeddings"],
+        hf_weights[HF_NAMES["llm_embeddings"]].to(lora_training.dtype),
+    )
+    for role in ("llm_linear_proj", "encoder_linear_proj"):
+        # The checkpoint stacks the layers; HF_NAMES name the weight of layer 0.
+        hf_weight = hf_weights[HF_NAMES[role]].to(lora_training.dtype)
+        assert torch.equal(checkpoint_weights[role][0], hf_weight), role
+
+
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
+def test_lora_trains_adapters(lora_training: LoRATraining) -> None:
+    """Check that training moves B of the encoder's and the LLM's LoRA away from 0."""
+    for role in ("llm_lora_b", "encoder_lora_b"):
+        assert lora_training.checkpoint_weights[role].abs().max() > 0, role
+
+
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
+def test_lora_trains_projector(lora_training: LoRATraining, hf_dir: Path) -> None:
+    """Check that the projector, which is neither frozen nor adapted, is trained whole."""
+    hf_weight = load_file(hf_dir / "model.safetensors")[HF_NAMES["projector"]]
+    assert not torch.equal(
+        lora_training.checkpoint_weights["projector"], hf_weight.to(lora_training.dtype)
+    )
 
 
 def test_training_lowers_loss(training_log: str) -> None:

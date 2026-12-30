@@ -34,7 +34,7 @@ from megatron_speech.conversion.bridge import MappingBridge
 from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
 from megatron_speech.data.provider import AudioTextDataConfig, AudioTextDatasetsProvider
 from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
-from megatron_speech.models.speech_llm import SpeechLLMConfig
+from megatron_speech.models.speech_llm import SpeechLLMConfig, apply_component_lora
 from megatron_speech.training.config import ConfigDict, RunConfigLoader
 from megatron_speech.training.speech_llm_step import SpeechLLMForwardStep
 
@@ -196,6 +196,7 @@ class SpeechLLMRecipe(Recipe):
         "projector",
         "audio_token_id",
         "frozen_components",
+        "lora",
     }
     # Megatron arguments that the data loader and the loss are written for.
     FIXED_MEGATRON_ARGS: ClassVar[ConfigDict] = {
@@ -295,7 +296,10 @@ class SpeechLLMRecipe(Recipe):
         }
 
     def build_model_config(self, args: Namespace) -> ModelConfig:
-        """Build the speech LLM config, with the hook that loads the checkpoint's weights."""
+        """Build the speech LLM config, with the hooks that load the weights and add LoRA.
+
+        The hook that adds LoRA comes only with ``model.lora``.
+        """
         model_config = SpeechLLMConfig.build(gpt_config_from_args(args), self.model_section)
         model_config.pre_wrap_hooks.append(
             partial(
@@ -303,6 +307,8 @@ class SpeechLLMRecipe(Recipe):
                 PreTrainedCausalLM.from_pretrained(self.hf_checkpoint),
             )
         )
+        if model_config.lora_config is not None:
+            model_config.pre_wrap_hooks.append(partial(apply_component_lora, model_config))
         return model_config
 
     def build_log_mel_config(self) -> Qwen3ASRLogMelConfig:

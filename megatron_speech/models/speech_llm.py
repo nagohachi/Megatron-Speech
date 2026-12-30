@@ -1,11 +1,12 @@
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields
 from typing import ClassVar
 
+import torch
 from megatron.core.models.mimo import MimoModel
 from megatron.core.models.mimo.config.base_configs import MimoModelConfig
 from megatron.core.models.mimo.submodules.audio import AudioModalitySubmodules
 from megatron.core.process_groups_config import ProcessGroupCollection
-from megatron.core.transformer import TransformerConfig
+from megatron.core.transformer import MegatronModule, TransformerConfig
 from megatron.core.transformer.spec_utils import ModuleSpec
 from megatron.training.models.base import ModelConfig
 from megatron.training.models.gpt import GPTModelBuilder, GPTModelConfig, default_layer_spec
@@ -18,6 +19,7 @@ from megatron_speech.components.registry import (
     ProjectorConfig,
 )
 from megatron_speech.models.language_model import SpeechLanguageModel
+from megatron_speech.peft.lora import LoRAConfig, apply_lora
 from megatron_speech.training.config import ConfigDict
 
 # Names of the audio modality and of its encoder inside MimoModel. Parameter names, and so
@@ -26,6 +28,31 @@ AUDIO_MODALITY = "audio"
 ENCODER_NAME = "encoder"
 # Components that SpeechLLMConfig.frozen_components can name.
 COMPONENT_NAMES = ("encoder", "projector", "language_model")
+# Components that ComponentLoRAConfig.components can name: those built of Megatron's
+# transformer layers. The projector's linear layers have other names than LoRA's targets.
+LORA_COMPONENT_NAMES = ("encoder", "language_model")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ComponentLoRAConfig(LoRAConfig):
+    """LoRA that the speech LLM adds to the linear layers of some of its components.
+
+    ``components`` are from ``LORA_COMPONENT_NAMES``; the other fields are those of LoRA's layers.
+    """
+
+    components: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        """Raise ValueError for no component or one that LoRA cannot adapt, or as LoRAConfig."""
+        super().__post_init__()
+        if not self.components:
+            raise ValueError(f"components must name at least one of {LORA_COMPONENT_NAMES}")
+        unknown_components = set(self.components) - set(LORA_COMPONENT_NAMES)
+        if unknown_components:
+            raise ValueError(
+                f"components={self.components} has {sorted(unknown_components)}, which are not "
+                f"in {LORA_COMPONENT_NAMES}"
+            )
 
 
 @dataclass(kw_only=True)
@@ -34,7 +61,8 @@ class SpeechLLMConfig(ModelConfig):
 
     Each ``audio_token_id`` in the LLM's input takes one projected encoder frame, in order.
     The parameters of the components in ``frozen_components``, from ``COMPONENT_NAMES``, are not
-    trained.
+    trained. The components of ``lora_config`` are trained with LoRA only, which
+    ``apply_component_lora`` adds once the weights are loaded.
 
     Megatron's training loop builds the model from this config with ``SpeechLLMBuilder``. A
     function in ``pre_wrap_hooks``, such as one that loads Hugging Face weights, runs on the
@@ -47,6 +75,18 @@ class SpeechLLMConfig(ModelConfig):
     projector_config: ProjectorConfig
     audio_token_id: int
     frozen_components: tuple[str, ...] = ()
+    lora_config: ComponentLoRAConfig | None = None
+
+    def __post_init__(self) -> None:
+        """Raise ValueError for a component that is both frozen and adapted with LoRA."""
+        if self.lora_config is None:
+            return
+        frozen_lora_components = set(self.lora_config.components) & set(self.frozen_components)
+        if frozen_lora_components:
+            raise ValueError(
+                f"{sorted(frozen_lora_components)} are in both lora_config.components and "
+                "frozen_components; LoRA trains its adapters in a frozen component itself"
+            )
 
     @property
     def transformer(self) -> TransformerConfig:
@@ -83,15 +123,42 @@ class SpeechLLMConfig(ModelConfig):
             The LLM, as Megatron builds it from its arguments.
         model_section
             ``model`` of the run config: the sections of the encoder and the projector, each
-            with its ``type``, ``audio_token_id``, and optionally ``frozen_components``.
+            with its ``type``, ``audio_token_id``, and optionally ``frozen_components`` and
+            ``lora``, the fields of ``ComponentLoRAConfig``.
 
         Raises
         ------
         ValueError
             When ``model.encoder`` or ``model.projector`` is not a mapping, when
             ``model.audio_token_id`` is not an int, when ``model.frozen_components`` is not a
-            list of strings, or when ``ENCODERS`` or ``PROJECTORS`` rejects a component's section.
+            list of strings, when ``model.lora`` is not a mapping, lacks a setting without a
+            default or has an unknown one, or when ``ENCODERS``, ``PROJECTORS``,
+            ``ComponentLoRAConfig`` or the config rejects a setting.
         """
+
+        def build_lora_config() -> ComponentLoRAConfig | None:
+            """Build the LoRA config from ``model.lora``, if it is set."""
+            lora_section = model_section.get("lora")
+            if lora_section is None:
+                return None
+            if not isinstance(lora_section, dict):
+                raise ValueError(f"model.lora must be a mapping, got {lora_section!r}")
+            lora_fields = fields(ComponentLoRAConfig)
+            unknown_keys = sorted(set(lora_section) - {field.name for field in lora_fields})
+            if unknown_keys:
+                raise ValueError(f"model.lora has no settings {unknown_keys}")
+            required_names = {field.name for field in lora_fields if field.default is MISSING}
+            missing_keys = sorted(required_names - set(lora_section))
+            if missing_keys:
+                raise ValueError(f"model.lora lacks the settings {missing_keys}")
+            # YAML gives lists, and the frozen config holds tuples.
+            return ComponentLoRAConfig(
+                **{
+                    key: tuple(value) if isinstance(value, list) else value
+                    for key, value in lora_section.items()
+                }
+            )
+
         for key in ("encoder", "projector"):
             if not isinstance(model_section.get(key), dict):
                 raise ValueError(f"model.{key} must be a mapping, got {model_section.get(key)!r}")
@@ -112,6 +179,7 @@ class SpeechLLMConfig(ModelConfig):
             projector_config=PROJECTORS.build_config(model_section["projector"]),
             audio_token_id=audio_token_id,
             frozen_components=tuple(frozen_components),
+            lora_config=build_lora_config(),
         )
 
 
@@ -236,15 +304,35 @@ def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollect
         kv_format="thd",
     )
     model = MimoModel(mimo_config, cp_group=pg_collection.cp, tp_group=pg_collection.tp)
+    component_modules = _get_component_modules(model)
+    for name in config.frozen_components:
+        component_modules[name].requires_grad_(False)
+    return model
+
+
+def apply_component_lora(
+    config: SpeechLLMConfig, models: list[MegatronModule]
+) -> list[MegatronModule]:
+    """Add LoRA of ``config.lora_config`` to its components in each speech LLM.
+
+    A hook of ``SpeechLLMConfig.pre_wrap_hooks`` that runs after the hook that loads the weights:
+    LoRA moves each adapted layer under ``base.``, where the Hugging Face weights do not find it.
+    """
+    for model in models:
+        component_modules = _get_component_modules(model)
+        for name in config.lora_config.components:
+            apply_lora(component_modules[name], config.lora_config)
+    return models
+
+
+def _get_component_modules(model: MimoModel) -> dict[str, torch.nn.Module]:
+    """Return the module of each component of ``COMPONENT_NAMES`` in the speech LLM."""
     audio_submodules = model.modality_submodules[AUDIO_MODALITY]
-    component_modules = {
+    return {
         "encoder": audio_submodules.encoders,
         "projector": audio_submodules.input_projections,
         "language_model": model.language_model,
     }
-    for name in config.frozen_components:
-        component_modules[name].requires_grad_(False)
-    return model
 
 
 class SpeechLLMBuilder(GPTModelBuilder):

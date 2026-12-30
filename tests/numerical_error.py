@@ -6,6 +6,10 @@ import torch
 TOLERANCES = {torch.float32: 1e-5, torch.bfloat16: 2e-2}
 # Runs a test with the module under test in each dtype of ``TOLERANCES``.
 WITH_DTYPES = pytest.mark.parametrize("dtype", list(TOLERANCES), ids=str)
+# The same, for the tests that share a module-scoped fixture of each dtype.
+WITH_MODULE_SCOPED_DTYPES = pytest.mark.parametrize(
+    "dtype", list(TOLERANCES), ids=str, scope="module"
+)
 
 
 def calc_relative_error(value: torch.Tensor, target: torch.Tensor) -> float:
