@@ -392,6 +392,25 @@ def copy_adapter(adapter_dir: Path, tmp_path: Path) -> Path:
     return Path(shutil.copytree(adapter_dir, tmp_path / "adapter"))
 
 
+def test_load_keeps_weights_that_adapter_lacks(
+    model: DistributedDataParallel, converter: PeftAdapterConverter, copied_adapter_dir: Path
+) -> None:
+    """Check that an adapter with only A and B restores them and leaves the trained projector."""
+    weights_path = copied_adapter_dir / SAFETENSORS_WEIGHTS_NAME
+    lora_weights = {
+        name: weight for name, weight in load_file(weights_path).items() if ".lora_" in name
+    }
+    save_file(lora_weights, weights_path)
+    saved_params = {name: param.detach().clone() for name, param in model.named_parameters()}
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if ".lora_" in name:
+                param.zero_()
+    converter.load_adapter(unwrap_model(model), copied_adapter_dir)
+    for name, param in model.named_parameters():
+        assert torch.equal(param, saved_params[name]), name
+
+
 def change_adapter_config(directory: Path, changed_settings: dict[str, float | bool]) -> None:
     """Write ``changed_settings`` over those of the adapter in ``directory``."""
     config_path = directory / CONFIG_NAME

@@ -74,6 +74,9 @@ class PeftAdapterConverter:
     ) -> dict[str, MegatronParamMapping]:
         """Find the mapping of each parameter of ``model`` that is trained without LoRA.
 
+        The embeddings that the output layer shares are left out: PEFT's ``modules_to_save`` cannot
+        hold them, since it would leave the output layer as it was.
+
         Returns
         -------
         dict[str, MegatronParamMapping]
@@ -82,21 +85,17 @@ class PeftAdapterConverter:
         Raises
         ------
         ValueError
-            When a trained parameter is not in the table, or when it is the embeddings that the
-            output layer shares: PEFT's ``modules_to_save`` would leave the output layer as it was.
+            When a trained parameter is not in the table.
         """
         language_model = model.language_model
-        if (
-            language_model.share_embeddings_and_output_weights
-            and language_model.embedding.word_embeddings.weight.requires_grad
-        ):
-            raise ValueError(
-                "an adapter of PEFT cannot hold trained embeddings that the output layer shares; "
-                "freeze the LLM or adapt it with LoRA"
-            )
+        tied_embeddings = (
+            language_model.embedding.word_embeddings.weight
+            if language_model.share_embeddings_and_output_weights
+            else None
+        )
         param_mappings = {}
         for name, param in model.named_parameters():
-            if not param.requires_grad or ".lora_" in name:
+            if not param.requires_grad or ".lora_" in name or param is tied_embeddings:
                 continue
             mapping = self.registry.megatron_to_hf_lookup(name)
             if mapping is None:
@@ -122,7 +121,21 @@ class PeftAdapterConverter:
         base_model_name_or_path
             Hugging Face model that the training started from, which the adapter names so that
             ``AutoPeftModel`` finds it.
+
+        Raises
+        ------
+        ValueError
+            When the model trains embeddings that the output layer shares.
         """
+        language_model = model.language_model
+        if (
+            language_model.share_embeddings_and_output_weights
+            and language_model.embedding.word_embeddings.weight.requires_grad
+        ):
+            raise ValueError(
+                "an adapter of PEFT cannot hold trained embeddings that the output layer shares; "
+                "freeze the LLM or adapt it with LoRA"
+            )
         weights, lora_ranks, lora_alphas, trained_layer_names = {}, {}, {}, set()
 
         def build_peft_config() -> LoraConfig:
@@ -181,16 +194,25 @@ class PeftAdapterConverter:
     def load_adapter(self, model: torch.nn.Module, path: Path) -> None:
         """Copy the adapter of PEFT in the directory ``path`` into the trained weights of ``model``.
 
+        As in PEFT, the weights without LoRA that the adapter does not have stay as they are.
+
         Raises
         ------
         ValueError
-            When the adapter does not hold the same weights as the model trains, or has another
-            rank or scale. ``model`` is then left unchanged.
+            When the adapter lacks A or B of a LoRA layer, has weights that the model does not
+            train, or has another rank or scale. ``model`` is then left unchanged.
         """
         peft_config = LoraConfig.from_pretrained(path)
         weights = load_file(path / SAFETENSORS_WEIGHTS_NAME)
         hf_layer_names = self.find_hf_layer_names(model)
-        param_mappings = self.find_trained_param_mappings(model)
+        param_mappings = {
+            name: mapping
+            for name, mapping in self.find_trained_param_mappings(model).items()
+            if any(
+                f"{WEIGHT_NAME_PREFIX}{hf_name}" in weights
+                for hf_name in _get_hf_weight_names(mapping).values()
+            )
+        }
 
         def check_adapter() -> None:
             """Compare the layers, the ranks and the scales of the adapter with the model's."""
