@@ -17,6 +17,15 @@ from megatron_speech.peft.lora import LoRALinear
 WEIGHT_NAME_PREFIX = "base_model.model."
 
 
+def _get_hf_weight_names(mapping: MegatronParamMapping) -> dict[str, str]:
+    """Return the names of the Hugging Face weights of ``mapping``, by the projection they are for.
+
+    The projection of a mapping to a single weight is ``""``.
+    """
+    hf_param = mapping.hf_param
+    return hf_param if isinstance(hf_param, dict) else {"": hf_param}
+
+
 class PeftAdapterConverter:
     """Converter of the LoRA of a trained model to and from an adapter of Hugging Face PEFT.
 
@@ -52,10 +61,9 @@ class PeftAdapterConverter:
             if mapping is None:
                 raise ValueError(f"the mappings have no Hugging Face weight for {name}.weight")
             # QKVMapping (q, k, v) and GatedMLPMapping (gate, up) hold several HF names.
-            hf_param = mapping.hf_param
-            hf_weight_names = hf_param.values() if isinstance(hf_param, dict) else [hf_param]
             hf_layer_names[layer] = [
-                hf_weight_name.removesuffix(".weight") for hf_weight_name in hf_weight_names
+                hf_weight_name.removesuffix(".weight")
+                for hf_weight_name in _get_hf_weight_names(mapping).values()
             ]
         if not hf_layer_names:
             raise ValueError("the model has no LoRA layer; apply_lora adds them")
@@ -195,9 +203,10 @@ class PeftAdapterConverter:
                 for suffix in ("lora_A", "lora_B")
             }
             for mapping in param_mappings.values():
-                hf_param = mapping.hf_param
-                hf_names = hf_param.values() if isinstance(hf_param, dict) else [hf_param]
-                expected_names.update(f"{WEIGHT_NAME_PREFIX}{hf_name}" for hf_name in hf_names)
+                expected_names.update(
+                    f"{WEIGHT_NAME_PREFIX}{hf_name}"
+                    for hf_name in _get_hf_weight_names(mapping).values()
+                )
             different_names = sorted(expected_names ^ weights.keys())
             if different_names:
                 raise ValueError(
@@ -240,13 +249,11 @@ class PeftAdapterConverter:
             for param, projection_b in zip(layer.lora_b, lora_b, strict=True):
                 param.copy_(projection_b)
         for name, mapping in param_mappings.items():
-            hf_param = mapping.hf_param
-            if isinstance(hf_param, dict):
-                hf_weights = {
-                    projection: weights[f"{WEIGHT_NAME_PREFIX}{hf_name}"]
-                    for projection, hf_name in hf_param.items()
-                }
-            else:
-                hf_weights = weights[f"{WEIGHT_NAME_PREFIX}{hf_param}"]
+            hf_weights = {
+                projection: weights[f"{WEIGHT_NAME_PREFIX}{hf_name}"]
+                for projection, hf_name in _get_hf_weight_names(mapping).items()
+            }
             parent_module = model.get_submodule(name.rpartition(".")[0])
-            model.get_parameter(name).copy_(mapping.hf_to_megatron(hf_weights, parent_module))
+            # A mapping to a single weight takes the tensor itself.
+            megatron_weight = mapping.hf_to_megatron(hf_weights.get("", hf_weights), parent_module)
+            model.get_parameter(name).copy_(megatron_weight)
