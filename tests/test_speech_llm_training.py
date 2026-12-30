@@ -238,19 +238,23 @@ HF_NAMES = {
 }
 
 
-@pytest.fixture(
-    name="lora_training",
-    scope="module",
-    params=[(torch.float32, 1), (torch.float32, 2), (torch.bfloat16, 1), (torch.bfloat16, 2)],
-    ids=["fp32-tp1", "fp32-tp2", "bf16-tp1", "bf16-tp2"],
+# Each pair of a dtype and a TP size trains once for the tests of LoRA training.
+WITH_LORA_TRAINING_DTYPES = pytest.mark.parametrize(
+    "dtype", [torch.float32, torch.bfloat16], ids=["fp32", "bf16"], scope="module"
 )
+WITH_LORA_TRAINING_TP_SIZES = pytest.mark.parametrize(
+    "tensor_parallel_size", [1, 2], ids=["tp1", "tp2"], scope="module"
+)
+
+
+@pytest.fixture(name="lora_training", scope="module")
 def train_with_lora(
-    request: pytest.FixtureRequest,
+    dtype: torch.dtype,
+    tensor_parallel_size: int,
     run_training: Callable[..., str],
     tmp_path_factory: pytest.TempPathFactory,
 ) -> LoRATraining:
     """Train two steps with LoRA on the encoder and the LLM and read the saved checkpoint."""
-    dtype, tensor_parallel_size = request.param
     if torch.cuda.device_count() < tensor_parallel_size:
         pytest.skip("needs a GPU for each tensor parallel rank")
     save_dir = tmp_path_factory.mktemp("lora")
@@ -278,6 +282,8 @@ def train_with_lora(
     )
 
 
+@WITH_LORA_TRAINING_DTYPES
+@WITH_LORA_TRAINING_TP_SIZES
 def test_lora_starts_from_hf_loss(lora_training: LoRATraining, hf_loss: float) -> None:
     """Check that the first loss with LoRA, whose B is 0, is Hugging Face's."""
     error = abs(lora_training.first_loss - hf_loss) / hf_loss
@@ -285,6 +291,8 @@ def test_lora_starts_from_hf_loss(lora_training: LoRATraining, hf_loss: float) -
     assert error < TOLERANCES[lora_training.dtype]
 
 
+@WITH_LORA_TRAINING_DTYPES
+@WITH_LORA_TRAINING_TP_SIZES
 def test_lora_keeps_weights_of_adapted_components(
     lora_training: LoRATraining, hf_dir: Path
 ) -> None:
@@ -298,12 +306,16 @@ def test_lora_keeps_weights_of_adapted_components(
         assert torch.equal(checkpoint_weight, hf_weight), role
 
 
+@WITH_LORA_TRAINING_DTYPES
+@WITH_LORA_TRAINING_TP_SIZES
 def test_lora_trains_adapters(lora_training: LoRATraining) -> None:
     """Check that training moves B of the encoder's and the LLM's LoRA away from 0."""
     for role in ("llm_lora_b", "encoder_lora_b"):
         assert lora_training.checkpoint_weights[role].abs().max() > 0, role
 
 
+@WITH_LORA_TRAINING_DTYPES
+@WITH_LORA_TRAINING_TP_SIZES
 def test_lora_trains_projector(lora_training: LoRATraining, hf_dir: Path) -> None:
     """Check that the projector, which is neither frozen nor adapted, is trained whole."""
     hf_weight = load_file(hf_dir / "model.safetensors")[HF_NAMES["projector"]]
