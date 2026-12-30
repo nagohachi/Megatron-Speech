@@ -228,7 +228,11 @@ def calc_model_outputs(
     """Run the model under test on the packed row, as training does, and backpropagate."""
 
     def export_gradients() -> dict[str, torch.Tensor]:
-        """Write ``main_grad`` of A and B, which holds the gradients, as an adapter and read it."""
+        """Write the gradients of A and B, in place of their values, as an adapter and read it.
+
+        DistributedDataParallel accumulates the gradients in fp32 in ``main_grad``, from which the
+        optimizer reads them; ``grad`` is empty after the backward pass.
+        """
         gradient_dir = take_rank0_path(tmp_path_factory.mktemp("gradients"))
         params = [param for param in model.parameters() if param.requires_grad]
         values = [param.data for param in params]
