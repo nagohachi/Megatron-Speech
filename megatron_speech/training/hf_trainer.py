@@ -40,41 +40,52 @@ class HFTrainer:
 
     def __init__(self, run_config: ConfigDict) -> None:
         """Load the model and build the optimizer; ``run_config`` has one tensor parallel rank."""
+
+        def load_model() -> torch.nn.Module:
+            """Load the model of the checkpoint, with the PEFT adapter of ``model.lora_adapter``.
+
+            As in Megatron, A and B have the dtype of the model.
+            """
+            model = Qwen3ASRForConditionalGeneration.from_pretrained(
+                recipe.hf_checkpoint, dtype=model_config.transformer.params_dtype
+            )
+            if model_config.lora_config is None:
+                return model
+            return PeftModel.from_pretrained(
+                model, recipe.lora_adapter, is_trainable=True, autocast_adapter_dtype=False
+            )
+
+        def select_trained_params() -> None:
+            """Train only A and B in the components with LoRA, and nothing in frozen ones."""
+            untrained_components = set(model_config.frozen_components)
+            if model_config.lora_config is not None:
+                untrained_components |= set(model_config.lora_config.components)
+            untrained_prefixes = tuple(
+                f"{COMPONENT_MODULE_NAMES[component]}." for component in untrained_components
+            )
+            registry = MegatronMappingRegistry(*recipe.config_reader.build_mappings())
+            for name, param in model.named_parameters():
+                if "lora_" in name:
+                    continue
+                # PEFT adds a prefix to every name and moves each adapted layer to base_layer.
+                hf_name = name.removeprefix(WEIGHT_NAME_PREFIX).replace(".base_layer.", ".")
+                mapping = registry.hf_to_megatron_lookup(hf_name)
+                if mapping is None:
+                    raise ValueError(f"the mappings have no Megatron parameter for {hf_name}")
+                param.requires_grad_(not mapping.megatron_param.startswith(untrained_prefixes))
+
         recipe = SpeechLLMRecipe(run_config)
         pretrain_config = recipe.build_pretrain_config()
         pretrain_config.finalize()  # turns the schedules from steps into rows
         optimizer_config = pretrain_config.optimizer
+        model_config = pretrain_config.model
         self.num_steps = pretrain_config.train.train_iters
         self.num_rows_per_step = pretrain_config.train.global_batch_size
         self.max_grad_norm = optimizer_config.clip_grad
         self.train_loader = recipe.get_datasets_provider().build_train_loader(0, 1, 0)
         self.feature_extractor = recipe.processor.feature_extractor
-        model_config = pretrain_config.model
-        model = Qwen3ASRForConditionalGeneration.from_pretrained(
-            recipe.hf_checkpoint, dtype=model_config.transformer.params_dtype
-        )
-        untrained_components = set(model_config.frozen_components)
-        if model_config.lora_config is not None:
-            # As in Megatron, A and B have the dtype of the model.
-            model = PeftModel.from_pretrained(
-                model, recipe.lora_adapter, is_trainable=True, autocast_adapter_dtype=False
-            )
-            untrained_components |= set(model_config.lora_config.components)
-        registry = MegatronMappingRegistry(*recipe.config_reader.build_mappings())
-        for name, param in model.named_parameters():
-            if "lora_" in name:
-                continue
-            # PEFT adds a prefix to every name and moves each adapted layer to base_layer.
-            hf_name = name.removeprefix(WEIGHT_NAME_PREFIX).replace(".base_layer.", ".")
-            mapping = registry.hf_to_megatron_lookup(hf_name)
-            if mapping is None:
-                raise ValueError(f"the mappings have no Megatron parameter for {hf_name}")
-            param.requires_grad_(
-                not any(
-                    mapping.megatron_param.startswith(f"{COMPONENT_MODULE_NAMES[component]}.")
-                    for component in untrained_components
-                )
-            )
+        model = load_model()
+        select_trained_params()
         self.model = model.cuda()
         self.model.train()
         # The weights that the optimizer updates: the model's own in fp32, else fp32 copies.
