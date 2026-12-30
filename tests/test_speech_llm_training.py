@@ -12,6 +12,7 @@ import pytest
 import torch
 import yaml
 from megatron.training.models.base import ModelConfig
+from peft import LoraConfig, PeftModel, get_peft_model
 from safetensors.torch import load_file
 from torch.distributed.checkpoint import FileSystemReader
 from transformers import Qwen3ASRForConditionalGeneration
@@ -120,9 +121,8 @@ def train_small_model(run_training: Callable[..., str], checkpoint_dir: Path) ->
     return run_training(f"megatron.train-iters={NUM_STEPS}", f"megatron.save={checkpoint_dir}")
 
 
-@pytest.fixture(name="hf_loss", scope="module")
-def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
-    """Run Hugging Face's model in fp32 on the utterances of the first step, one at a time.
+def run_hf_model(model: torch.nn.Module, run_config: ConfigDict) -> float:
+    """Run Hugging Face's ``model`` on the utterances of the first step, one at a time.
 
     The rows of the step are read again with the train loader, whose order the seed fixes.
     Returns the mean loss over the target tokens.
@@ -139,7 +139,6 @@ def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
     provider = AudioTextDatasetsProvider(
         recipe.data_config, example_builder, 1, num_microbatches_per_evaluation=1
     )
-    model = Qwen3ASRForConditionalGeneration.from_pretrained(hf_dir, dtype=torch.float32).cuda()
     log_mel = Qwen3ASRLogMel(log_mel_config)
     summed_loss, num_target_tokens = 0.0, 0.0
     for batch in islice(provider.build_train_loader(0, 1, 0), NUM_ROWS_PER_STEP):
@@ -157,6 +156,40 @@ def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
             summed_loss += (losses * loss_mask).sum().item()
             num_target_tokens += loss_mask.sum().item()
     return summed_loss / num_target_tokens
+
+
+@pytest.fixture(name="hf_loss", scope="module")
+def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
+    """Return the loss of Hugging Face's model in fp32 on the first step."""
+    model = Qwen3ASRForConditionalGeneration.from_pretrained(hf_dir, dtype=torch.float32)
+    return run_hf_model(model.cuda(), run_config)
+
+
+# PEFT's pattern of the whole names of the HF layers that LoRA of the encoder and the LLM adapts.
+HF_LORA_TARGET_MODULES = (
+    r"model\.audio_tower\.layers\.\d+\.(self_attn\.(q|k|v|out)_proj|fc1|fc2)"
+    r"|model\.language_model\.layers\.\d+\.(self_attn\.(q|k|v|o)_proj|mlp\.(gate|up|down)_proj)"
+)
+
+
+@pytest.fixture(name="adapter_dir", scope="module")
+def build_adapter(hf_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Save a PEFT adapter of the encoder and the LLM whose A and B are both random."""
+    model = Qwen3ASRForConditionalGeneration.from_pretrained(hf_dir, dtype=torch.float32)
+    torch.manual_seed(0)
+    lora_config = LoraConfig(
+        r=4, lora_alpha=8, target_modules=HF_LORA_TARGET_MODULES, init_lora_weights=False
+    )
+    adapter_dir = tmp_path_factory.mktemp("adapter")
+    get_peft_model(model, lora_config).save_pretrained(adapter_dir)
+    return adapter_dir
+
+
+@pytest.fixture(name="hf_adapter_loss", scope="module")
+def run_peft_reference(hf_dir: Path, adapter_dir: Path, run_config: ConfigDict) -> float:
+    """Return the loss of Hugging Face's model in fp32 with the PEFT adapter on the first step."""
+    model = Qwen3ASRForConditionalGeneration.from_pretrained(hf_dir, dtype=torch.float32)
+    return run_hf_model(PeftModel.from_pretrained(model, adapter_dir).cuda(), run_config)
 
 
 @WITH_DTYPES
@@ -179,6 +212,38 @@ def test_first_loss_matches_hf(
     [loss] = re.findall(r"iteration +1/.* lm loss: (\S+) ", log)
     error = abs(float(loss) - hf_loss) / hf_loss
     logger.info("%s, TP=%d: loss relative error %.2e", dtype, tensor_parallel_size, error)
+    assert error < TOLERANCES[dtype]
+
+
+@WITH_DTYPES
+@WITH_TP_SIZES
+def test_first_loss_with_lora_adapter_matches_peft(
+    run_training: Callable[..., str],
+    adapter_dir: Path,
+    hf_adapter_loss: float,
+    dtype: torch.dtype,
+    tensor_parallel_size: int,
+) -> None:
+    """Check that the loss before the first update with ``model.lora_adapter`` is PEFT's."""
+    if torch.cuda.device_count() < tensor_parallel_size:
+        pytest.skip("needs a GPU for each tensor parallel rank")
+    log = run_training(
+        "model.lora={components: [encoder, language_model], r: 4, lora_alpha: 8}",
+        f"model.lora_adapter={adapter_dir}",
+        "megatron.train-iters=1",
+        f"megatron.bf16={dtype == torch.bfloat16}",
+        "data.valid_shar_dirs=[]",
+        tensor_parallel_size=tensor_parallel_size,
+    )
+    [loss] = re.findall(r"iteration +1/.* lm loss: (\S+) ", log)
+    error = abs(float(loss) - hf_adapter_loss) / hf_adapter_loss
+    logger.info(
+        "%s, TP=%d with an adapter: loss relative error %.2e (PEFT loss %.4f)",
+        dtype,
+        tensor_parallel_size,
+        error,
+        hf_adapter_loss,
+    )
     assert error < TOLERANCES[dtype]
 
 
