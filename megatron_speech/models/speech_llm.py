@@ -54,34 +54,6 @@ class ComponentLoRAConfig(LoRAConfig):
                 f"in {LORA_COMPONENT_NAMES}"
             )
 
-    @classmethod
-    def build(cls, lora_section: ConfigDict) -> "ComponentLoRAConfig":
-        """Build the config from ``model.lora`` of the run config.
-
-        Raises
-        ------
-        ValueError
-            When ``model.lora`` is not a mapping, lacks a setting without a default, has an
-            unknown one, or has a value that the config rejects.
-        """
-        if not isinstance(lora_section, dict):
-            raise ValueError(f"model.lora must be a mapping, got {lora_section!r}")
-        names = {field.name for field in fields(cls)}
-        required_names = {field.name for field in fields(cls) if field.default is MISSING}
-        unknown_keys = sorted(set(lora_section) - names)
-        if unknown_keys:
-            raise ValueError(f"model.lora has no settings {unknown_keys}")
-        missing_keys = sorted(required_names - set(lora_section))
-        if missing_keys:
-            raise ValueError(f"model.lora lacks the settings {missing_keys}")
-        # YAML gives lists, and the frozen config holds tuples.
-        return cls(
-            **{
-                key: tuple(value) if isinstance(value, list) else value
-                for key, value in lora_section.items()
-            }
-        )
-
 
 @dataclass(kw_only=True)
 class SpeechLLMConfig(ModelConfig):
@@ -159,9 +131,33 @@ class SpeechLLMConfig(ModelConfig):
         ValueError
             When ``model.encoder`` or ``model.projector`` is not a mapping, when
             ``model.audio_token_id`` is not an int, when ``model.frozen_components`` is not a
-            list of strings, or when ``ENCODERS``, ``PROJECTORS``, ``ComponentLoRAConfig`` or the
-            config rejects a setting.
+            list of strings, when ``model.lora`` is not a mapping, lacks a setting without a
+            default or has an unknown one, or when ``ENCODERS``, ``PROJECTORS``,
+            ``ComponentLoRAConfig`` or the config rejects a setting.
         """
+
+        def build_lora_config() -> ComponentLoRAConfig | None:
+            """Build the LoRA config from ``model.lora``, if it is set."""
+            lora_section = model_section.get("lora")
+            if lora_section is None:
+                return None
+            if not isinstance(lora_section, dict):
+                raise ValueError(f"model.lora must be a mapping, got {lora_section!r}")
+            lora_fields = fields(ComponentLoRAConfig)
+            unknown_keys = sorted(set(lora_section) - {field.name for field in lora_fields})
+            if unknown_keys:
+                raise ValueError(f"model.lora has no settings {unknown_keys}")
+            required_names = {field.name for field in lora_fields if field.default is MISSING}
+            missing_keys = sorted(required_names - set(lora_section))
+            if missing_keys:
+                raise ValueError(f"model.lora lacks the settings {missing_keys}")
+            # YAML gives lists, and the frozen config holds tuples.
+            return ComponentLoRAConfig(
+                **{
+                    key: tuple(value) if isinstance(value, list) else value
+                    for key, value in lora_section.items()
+                }
+            )
 
         for key in ("encoder", "projector"):
             if not isinstance(model_section.get(key), dict):
@@ -177,14 +173,13 @@ class SpeechLLMConfig(ModelConfig):
                 "model.frozen_components must be a list of component names, "
                 f"got {frozen_components!r}"
             )
-        lora_section = model_section.get("lora")
         return cls(
             llm_config=llm_config,
             encoder_config=ENCODERS.build_config(model_section["encoder"]),
             projector_config=PROJECTORS.build_config(model_section["projector"]),
             audio_token_id=audio_token_id,
             frozen_components=tuple(frozen_components),
-            lora_config=None if lora_section is None else ComponentLoRAConfig.build(lora_section),
+            lora_config=build_lora_config(),
         )
 
 
