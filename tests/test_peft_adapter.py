@@ -375,7 +375,11 @@ def test_save_rejects_trained_tied_embeddings(
 ) -> None:
     """Check that an adapter that PEFT would load with the old output layer is not written."""
     speech_llm = unwrap_model(model)
-    embeddings = speech_llm.language_model.embedding.word_embeddings.weight
+    [embeddings] = [
+        param
+        for name, param in speech_llm.named_parameters()
+        if name.endswith("word_embeddings.weight")
+    ]
     monkeypatch.setattr(embeddings, "requires_grad", True)
     with pytest.raises(ValueError, match="trained embeddings that the output layer shares"):
         converter.save_adapter(speech_llm, tmp_path / "adapter")
