@@ -11,6 +11,7 @@ from peft import LoraConfig
 from peft.utils import SAFETENSORS_WEIGHTS_NAME
 from safetensors.torch import load_file, save_file
 
+from megatron_speech.models.speech_llm import COMPONENT_MODULE_NAMES, ComponentLoRAConfig
 from megatron_speech.peft.lora import LoRALinear
 
 # PEFT puts this in front of the name of each adapted layer in adapter_model.safetensors.
@@ -59,6 +60,42 @@ class PeftAdapterConverter:
         if not hf_layer_names:
             raise ValueError("the model has no LoRA layer; apply_lora adds them")
         return hf_layer_names
+
+    def build_peft_config(self, lora_config: ComponentLoRAConfig) -> LoraConfig:
+        """Build PEFT's settings for the Hugging Face layers that ``lora_config`` adapts.
+
+        ``get_peft_model`` adapts the same layers with these settings as ``apply_lora`` does in
+        the components of ``lora_config``, so that the two can start from one adapter.
+
+        Raises
+        ------
+        ValueError
+            When the mappings have no layer that ``lora_config`` adapts.
+        """
+        component_prefixes = tuple(
+            f"{COMPONENT_MODULE_NAMES[component]}." for component in lora_config.components
+        )
+        hf_layer_patterns = []
+        for mapping in self.registry.get_all_mappings():
+            layer_name, _, param_name = mapping.megatron_param.rpartition(".")
+            if (
+                param_name != "weight"
+                or layer_name.rpartition(".")[2] not in lora_config.target_modules
+                or not layer_name.startswith(component_prefixes)
+            ):
+                continue
+            hf_param = mapping.hf_param
+            for hf_weight_name in hf_param.values() if isinstance(hf_param, dict) else [hf_param]:
+                # A wildcard of the mappings stands for the index of a layer.
+                hf_layer_name = re.escape(hf_weight_name.removesuffix(".weight"))
+                hf_layer_patterns.append(hf_layer_name.replace(r"\*", r"\d+"))
+        if not hf_layer_patterns:
+            raise ValueError(f"the mappings have no layer that {lora_config} adapts")
+        return LoraConfig(
+            r=lora_config.r,
+            lora_alpha=lora_config.lora_alpha,
+            target_modules="|".join(hf_layer_patterns),
+        )
 
     @torch.no_grad()
     def save_adapter(self, model: torch.nn.Module, path: Path) -> None:

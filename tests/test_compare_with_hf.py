@@ -19,6 +19,23 @@ logger = logging.getLogger(__name__)
 NUM_STEPS = 5
 # Megatron logs the loss with 7 digits and the gradient norm with 3 decimals.
 ROUNDING_ERRORS = {"loss": 0.0, "grad_norm": 5e-4}
+# Overrides of the run config for each way of training: every weight, and LoRA together with
+# frozen components, where the projector is frozen or is the only component trained whole.
+WITH_TRAINED_WEIGHTS = pytest.mark.parametrize(
+    "training_overrides",
+    [
+        [],
+        [
+            "model.lora={components: [encoder, language_model], r: 4, lora_alpha: 8}",
+            "model.frozen_components=[projector]",
+        ],
+        [
+            "model.lora={components: [language_model], r: 4, lora_alpha: 8}",
+            "model.frozen_components=[encoder]",
+        ],
+    ],
+    ids=["full", "lora-encoder-llm", "lora-llm-frozen-encoder"],
+)
 
 
 @pytest.fixture(name="run_config")
@@ -59,8 +76,13 @@ def build_run_config(tmp_path: Path) -> ConfigDict:
 @WITH_ONE_PROCESS
 @WITH_DTYPES
 @pytest.mark.parametrize("tensor_parallel_size", [1, 2], ids=["tp1", "tp2"])
+@WITH_TRAINED_WEIGHTS
 def test_steps_match_hf(
-    run_config: ConfigDict, dtype: torch.dtype, tensor_parallel_size: int, tmp_path: Path
+    run_config: ConfigDict,
+    dtype: torch.dtype,
+    tensor_parallel_size: int,
+    training_overrides: list[str],
+    tmp_path: Path,
 ) -> None:
     """Check that Megatron and Hugging Face have the same loss and gradient norm at each step."""
     if torch.cuda.device_count() < tensor_parallel_size:
@@ -74,6 +96,7 @@ def test_steps_match_hf(
             *("--config", config_path, "--output-dir", output_dir),
             f"megatron.bf16={dtype == torch.bfloat16}",
             f"megatron.tensor-model-parallel-size={tensor_parallel_size}",
+            *training_overrides,
         ],
         check=True,
     )
@@ -87,9 +110,10 @@ def test_steps_match_hf(
             for step in steps
         ]
         logger.info(
-            "%s, TP=%d: relative error of the %s at each step %s",
+            "%s, TP=%d, %s: relative error of the %s at each step %s",
             dtype,
             tensor_parallel_size,
+            training_overrides,
             name,
             " ".join(f"{error:.2e}" for error in errors),
         )

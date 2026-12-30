@@ -2,10 +2,14 @@ from dataclasses import dataclass
 from itertools import islice, pairwise
 
 import torch
+from megatron.bridge.models.conversion.mapping_registry import MegatronMappingRegistry
 from megatron.training.training import get_optimizer_param_scheduler
+from peft import PeftModel
 from transformers import Qwen3ASRForConditionalGeneration
 
+from megatron_speech.conversion.peft_adapter import WEIGHT_NAME_PREFIX
 from megatron_speech.data.packing import PackedAudioTextBatch
+from megatron_speech.models.speech_llm import COMPONENT_MODULE_NAMES
 from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.recipes import SpeechLLMRecipe
 
@@ -28,6 +32,10 @@ class HFTrainer:
 
     With ``megatron.bf16``, the model computes in bf16, and the gradients are summed and the
     weights updated in fp32, as Megatron does.
+
+    As in Megatron, the components of ``model.frozen_components`` are not trained. With
+    ``model.lora``, PEFT adds LoRA from the adapter of ``model.lora_adapter``, and the components
+    with LoRA train only its A and B.
     """
 
     def __init__(self, run_config: ConfigDict) -> None:
@@ -41,14 +49,39 @@ class HFTrainer:
         self.max_grad_norm = optimizer_config.clip_grad
         self.train_loader = recipe.get_datasets_provider().build_train_loader(0, 1, 0)
         self.feature_extractor = recipe.processor.feature_extractor
-        self.model = Qwen3ASRForConditionalGeneration.from_pretrained(
-            recipe.hf_checkpoint, dtype=pretrain_config.model.transformer.params_dtype
-        ).cuda()
+        model_config = pretrain_config.model
+        model = Qwen3ASRForConditionalGeneration.from_pretrained(
+            recipe.hf_checkpoint, dtype=model_config.transformer.params_dtype
+        )
+        untrained_components = set(model_config.frozen_components)
+        if model_config.lora_config is not None:
+            # As in Megatron, A and B have the dtype of the model.
+            model = PeftModel.from_pretrained(
+                model, recipe.lora_adapter, is_trainable=True, autocast_adapter_dtype=False
+            )
+            untrained_components |= set(model_config.lora_config.components)
+        registry = MegatronMappingRegistry(*recipe.config_reader.build_mappings())
+        for name, param in model.named_parameters():
+            if "lora_" in name:
+                continue
+            # PEFT adds a prefix to every name and moves each adapted layer to base_layer.
+            hf_name = name.removeprefix(WEIGHT_NAME_PREFIX).replace(".base_layer.", ".")
+            mapping = registry.hf_to_megatron_lookup(hf_name)
+            if mapping is None:
+                raise ValueError(f"the mappings have no Megatron parameter for {hf_name}")
+            param.requires_grad_(
+                not any(
+                    mapping.megatron_param.startswith(f"{COMPONENT_MODULE_NAMES[component]}.")
+                    for component in untrained_components
+                )
+            )
+        self.model = model.cuda()
         self.model.train()
         # The weights that the optimizer updates: the model's own in fp32, else fp32 copies.
         self.main_params = {
             name: param if param.dtype == torch.float32 else param.detach().float()
             for name, param in self.model.named_parameters()
+            if param.requires_grad
         }
         # As in Megatron, biases and one-dimensional weights have no weight decay.
         undecayed_names = {
@@ -102,8 +135,8 @@ class HFTrainer:
         def accumulate_gradients() -> None:
             """Move the gradients of a bf16 model to the fp32 weights, added to those there."""
             for name, param in self.model.named_parameters():
-                main_param = self.main_params[name]
-                if main_param is param or param.grad is None:
+                main_param = self.main_params.get(name)
+                if main_param is None or main_param is param or param.grad is None:
                     continue
                 if main_param.grad is None:
                     main_param.grad = param.grad.float()
@@ -120,7 +153,8 @@ class HFTrainer:
             self.optimizer.zero_grad()
             with torch.no_grad():
                 for name, param in self.model.named_parameters():
-                    param.copy_(self.main_params[name])
+                    if name in self.main_params:
+                        param.copy_(self.main_params[name])
             return grad_norm.item()
 
         steps = []

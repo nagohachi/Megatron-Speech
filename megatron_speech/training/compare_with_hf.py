@@ -8,9 +8,14 @@ from dataclasses import asdict
 from pathlib import Path
 
 import yaml
+from peft import get_peft_model
+from transformers import Qwen3ASRForConditionalGeneration
 
+from megatron_speech.conversion.peft_adapter import PeftAdapterConverter
+from megatron_speech.models.speech_llm import ComponentLoRAConfig
 from megatron_speech.training.config import ConfigDict, RunConfigLoader
 from megatron_speech.training.hf_trainer import HFTrainer, TrainingStepMetrics
+from megatron_speech.training.recipes import SpeechLLMRecipe
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +25,8 @@ def main(argv: list[str] | None = None) -> None:
 
     The two trainings run one after the other from the same weights on the same rows.
     ``steps.jsonl``, with the loss and the gradient norm of both at each step, the run config and
-    Megatron's log are written to ``output_dir``.
+    Megatron's log are written to ``output_dir``. With ``model.lora`` and without
+    ``model.lora_adapter``, the adapter that both trainings start from is written there too.
     """
 
     def parse_args() -> argparse.Namespace:
@@ -46,8 +52,6 @@ def main(argv: list[str] | None = None) -> None:
         megatron_section = {
             key.replace("_", "-"): value for key, value in run_config["megatron"].items()
         }
-        if run_config["model"].get("frozen_components"):
-            raise ValueError("model.frozen_components is not supported: every weight is trained")
         if megatron_section.get("sequence-parallel"):
             raise ValueError(
                 "megatron.sequence-parallel is not supported: its padding changes the rows"
@@ -62,6 +66,20 @@ def main(argv: list[str] | None = None) -> None:
         megatron_section["log-interval"] = 1
         run_config["data"].pop("valid_shar_dirs", None)
         return {**run_config, "megatron": megatron_section}
+
+    def write_initial_adapter() -> Path:
+        """Write a PEFT adapter of the layers of ``model.lora``, as PEFT starts one: A random, B 0.
+
+        Both trainings start from it, since Megatron and PEFT draw A differently.
+        """
+        recipe = SpeechLLMRecipe(run_config)
+        peft_config = PeftAdapterConverter(recipe.config_reader.build_mappings()).build_peft_config(
+            ComponentLoRAConfig.build(run_config["model"]["lora"])
+        )
+        model = Qwen3ASRForConditionalGeneration.from_pretrained(recipe.hf_checkpoint)
+        adapter_dir = args.output_dir / "initial_adapter"
+        get_peft_model(model, peft_config).save_pretrained(adapter_dir)
+        return adapter_dir
 
     def train_with_megatron() -> list[TrainingStepMetrics]:
         """Train in new processes, one for each tensor parallel rank, and read their log."""
@@ -85,6 +103,8 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO)
     run_config = build_run_config()
     args.output_dir.mkdir(parents=True)
+    if "lora" in run_config["model"] and "lora_adapter" not in run_config["model"]:
+        run_config["model"]["lora_adapter"] = str(write_initial_adapter())
     megatron_steps = train_with_megatron()
     hf_steps = HFTrainer(
         RunConfigLoader.merge_dicts(run_config, {"megatron": {"tensor-model-parallel-size": 1}})
