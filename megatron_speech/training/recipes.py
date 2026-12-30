@@ -296,8 +296,10 @@ class SpeechLLMRecipe(Recipe):
         }
 
     def build_model_config(self, args: Namespace) -> ModelConfig:
-        """Build the speech LLM config, with the hooks that load the checkpoint's weights and then
-        add LoRA, if ``model.lora`` is set."""
+        """Build the speech LLM config, with the hooks that load the weights and add LoRA.
+
+        The hook that adds LoRA comes only with ``model.lora``.
+        """
         model_config = SpeechLLMConfig.build(gpt_config_from_args(args), self.model_section)
         model_config.pre_wrap_hooks.append(
             partial(
