@@ -21,12 +21,10 @@ from megatron_speech.conversion.export import main
 from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
 from megatron_speech.models.speech_llm import SpeechLLMBuilder
 from tests.hf_reference import randomize_norms, save_hf_checkpoint, take_rank0_path
-from tests.numerical_error import TOLERANCES, calc_relative_error
+from tests.numerical_error import TOLERANCES, WITH_MODULE_SCOPED_DTYPES, calc_relative_error
 from tests.qwen3_asr_config import build_speech_llm_config
 
 logger = logging.getLogger(__name__)
-# In module scope, the tests of a dtype share one exported checkpoint.
-WITH_DTYPES = pytest.mark.parametrize("dtype", list(TOLERANCES), ids=str, scope="module")
 HF_CONFIG = Qwen3ASRConfig(
     audio_config={
         "num_mel_bins": 32,
@@ -122,7 +120,7 @@ def export_checkpoint(
 
 
 @pytest.mark.gpu
-@WITH_DTYPES
+@WITH_MODULE_SCOPED_DTYPES
 def test_exported_weights_match_model(
     exported_dir: Path, hf_dir: Path, model: MimoModel, dtype: torch.dtype
 ) -> None:
@@ -142,7 +140,7 @@ def test_exported_weights_match_model(
 
 
 @pytest.mark.gpu
-@WITH_DTYPES
+@WITH_MODULE_SCOPED_DTYPES
 def test_exported_logits_match_model(
     exported_dir: Path, model: MimoModel, dtype: torch.dtype
 ) -> None:

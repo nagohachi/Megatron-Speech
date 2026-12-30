@@ -25,11 +25,15 @@ from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.recipes import SpeechLLMRecipe
 from tests.hf_audio_inputs import build_hf_audio_inputs
 from tests.noise_shar import write_noise_shar
-from tests.numerical_error import TOLERANCES, WITH_DTYPES
+from tests.numerical_error import TOLERANCES, WITH_DTYPES, WITH_MODULE_SCOPED_DTYPES
 from tests.one_process import WITH_ONE_PROCESS
 from tests.small_hf_checkpoint import save_small_hf_checkpoint
 
 logger = logging.getLogger(__name__)
+# In module scope, the LoRA tests of a dtype and a TP size share one training.
+WITH_TP_SIZES = pytest.mark.parametrize(
+    "tensor_parallel_size", [1, 2], ids=["tp1", "tp2"], scope="module"
+)
 
 pytestmark = [pytest.mark.gpu, WITH_ONE_PROCESS]
 
@@ -156,7 +160,7 @@ def run_reference(hf_dir: Path, run_config: ConfigDict) -> float:
 
 
 @WITH_DTYPES
-@pytest.mark.parametrize("tensor_parallel_size", [1, 2], ids=["tp1", "tp2"])
+@WITH_TP_SIZES
 def test_first_loss_matches_hf(
     run_training: Callable[..., str],
     hf_loss: float,
@@ -241,15 +245,6 @@ HF_NAMES = {
 }
 
 
-# Each pair of a dtype and a TP size trains once for the tests of LoRA training.
-WITH_LORA_TRAINING_DTYPES = pytest.mark.parametrize(
-    "dtype", [torch.float32, torch.bfloat16], ids=["fp32", "bf16"], scope="module"
-)
-WITH_LORA_TRAINING_TP_SIZES = pytest.mark.parametrize(
-    "tensor_parallel_size", [1, 2], ids=["tp1", "tp2"], scope="module"
-)
-
-
 @pytest.fixture(name="lora_training", scope="module")
 def train_with_lora(
     dtype: torch.dtype,
@@ -285,8 +280,8 @@ def train_with_lora(
     )
 
 
-@WITH_LORA_TRAINING_DTYPES
-@WITH_LORA_TRAINING_TP_SIZES
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
 def test_lora_starts_from_hf_loss(lora_training: LoRATraining, hf_loss: float) -> None:
     """Check that the first loss with LoRA, whose B is 0, is Hugging Face's."""
     error = abs(lora_training.first_loss - hf_loss) / hf_loss
@@ -294,8 +289,8 @@ def test_lora_starts_from_hf_loss(lora_training: LoRATraining, hf_loss: float) -
     assert error < TOLERANCES[lora_training.dtype]
 
 
-@WITH_LORA_TRAINING_DTYPES
-@WITH_LORA_TRAINING_TP_SIZES
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
 def test_lora_keeps_weights_of_adapted_components(
     lora_training: LoRATraining, hf_dir: Path
 ) -> None:
@@ -312,16 +307,16 @@ def test_lora_keeps_weights_of_adapted_components(
         assert torch.equal(checkpoint_weights[role][0], hf_weight), role
 
 
-@WITH_LORA_TRAINING_DTYPES
-@WITH_LORA_TRAINING_TP_SIZES
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
 def test_lora_trains_adapters(lora_training: LoRATraining) -> None:
     """Check that training moves B of the encoder's and the LLM's LoRA away from 0."""
     for role in ("llm_lora_b", "encoder_lora_b"):
         assert lora_training.checkpoint_weights[role].abs().max() > 0, role
 
 
-@WITH_LORA_TRAINING_DTYPES
-@WITH_LORA_TRAINING_TP_SIZES
+@WITH_MODULE_SCOPED_DTYPES
+@WITH_TP_SIZES
 def test_lora_trains_projector(lora_training: LoRATraining, hf_dir: Path) -> None:
     """Check that the projector, which is neither frozen nor adapted, is trained whole."""
     hf_weight = load_file(hf_dir / "model.safetensors")[HF_NAMES["projector"]]
