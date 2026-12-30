@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +12,7 @@ from transformers import AutoProcessor, Qwen3ASRConfig, Qwen3ASRForConditionalGe
 from megatron_speech.data.recipes import RECIPES
 from megatron_speech.evaluation.wer import main
 from tests.hf_audio_inputs import HF_MODEL, TRANSCRIPT, WAVEFORM_LENGTHS
+from tests.one_process import WITH_ONE_PROCESS
 
 PROCESSOR = AutoProcessor.from_pretrained(HF_MODEL)
 SAMPLING_RATE = 16000
@@ -42,10 +42,6 @@ HF_CONFIG = Qwen3ASRConfig(
     tie_word_embeddings=False,
 )
 MAX_NEW_TOKENS = 12
-WITH_ONE_PROCESS = pytest.mark.skipif(
-    int(os.environ.get("WORLD_SIZE", "1")) > 1,
-    reason="lhotse's sampler would divide the utterances among the processes",
-)
 
 
 def calc_num_word_errors(reference: list[str], hypothesis: list[str]) -> int:

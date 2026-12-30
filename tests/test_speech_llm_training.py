@@ -1,6 +1,5 @@
 import logging
 import math
-import os
 import re
 import subprocess
 import sys
@@ -26,16 +25,12 @@ from megatron_speech.training.recipes import SpeechLLMRecipe
 from tests.hf_audio_inputs import build_hf_audio_inputs
 from tests.noise_shar import write_noise_shar
 from tests.numerical_error import TOLERANCES, WITH_DTYPES
+from tests.one_process import WITH_ONE_PROCESS
 from tests.small_hf_checkpoint import save_small_hf_checkpoint
 
 logger = logging.getLogger(__name__)
 
-pytestmark = [
-    pytest.mark.gpu,
-    pytest.mark.skipif(
-        int(os.environ.get("WORLD_SIZE", "1")) > 1, reason="each test starts its own training"
-    ),
-]
+pytestmark = [pytest.mark.gpu, WITH_ONE_PROCESS]
 
 NUM_STEPS = 10
 NUM_ROWS_PER_STEP = 2
