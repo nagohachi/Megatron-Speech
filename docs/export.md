@@ -36,3 +36,5 @@ model = PeftModel.from_pretrained(base_model, "<出力先>")
 ```
 
 tokenizer と processor は、`<元の HF モデル>` のものを使う。
+
+出力先のディレクトリは、[WER の測定](evaluation.md)の `--adapter` に渡せる。
