@@ -8,11 +8,35 @@ data:      # recipe ごとのデータ設定
 megatron:  # Megatron-LM のコマンドライン引数（{micro-batch-size: 1, bf16: true} の形）
 ```
 
-コマンドラインの `key.subkey=value` で値を上書きできる（例 `megatron.train-iters=100`）。`base:` に別のファイルを書くと、そのファイルを読んでから上書きする。
+`model.type` には、次のどちらかを書く。
+
+- `speech_llm`: 学習済みの Qwen3-ASR から始める学習。設定は[下の節](#speech-llmmodeltype-speech_llm)にある。
+- `gpt`: Megatron-LM の GPT の学習。環境が動くことを確かめるときに使う（例は `configs/gpt/tiny_mock.yaml`）。`data` は使わず、データも `megatron` で指定する。
+
+コマンドラインの `key.subkey=value` で値を上書きできる（例 `megatron.train-iters=100`）。`base:` に別のファイルを書くと、そのファイルの値に、このファイルの値を上書きする。`base:` の相対パスは、このファイルのディレクトリから数える。
+
+## Megatron-LM の引数（`megatron`）
+
+- 引数の名前から先頭の `--` を除いて書く。
+- 値のない引数には `true` を書く。`false` と `null` を書いた引数は、Megatron-LM に渡さない。既定で有効な機能を止めるには、`no-` で始まる引数に `true` を書く（例 `no-save-optim: true`）。
+
+## checkpoint の保存と学習の再開
+
+```yaml
+megatron:
+  save: <保存先>
+  load: <保存先>
+  save-interval: 500
+```
+
+- `save` のディレクトリに、`save-interval` step ごとと学習の終わりに、`iter_0000500` のようなディレクトリを作って保存する。`save-interval` を書かないと、学習の終わりにだけ保存する。
+- `load` のディレクトリに checkpoint があると、最後に保存した step から学習を再開する。まだないときは、最初から学習する（speech LLM では、Megatron-LM の log に `will start from random` と出るが、`model.hf_checkpoint` の重みから始まる）。`save` と同じディレクトリを書いておけば、同じコマンドで再開できる。
+- `no-save-optim: true` では、optimizer の状態を保存しない。Qwen3-ASR-1.7B の全パラメータの学習では、1 回の保存が 27 GB から 3.8 GB になる。[Hugging Face 形式への書き出し](export.md)にだけ使う checkpoint で指定し、学習の再開に使う checkpoint では指定しない。
+- 再開するときに `train-iters` や学習率を変えるには、`override-opt-param-scheduler: true` も書く。書かないと、checkpoint の値と違うというエラーになる。
 
 ## speech LLM（`model.type: speech_llm`）
 
-Hugging Face にある学習済みの Qwen3-ASR から学習を始める recipe である。例は `configs/qwen3_asr/finetune_librispeech.yaml` にある。
+Hugging Face（HF）形式の Qwen3-ASR から学習を始める recipe である。例は `configs/qwen3_asr/finetune_librispeech.yaml` にある。
 
 ```yaml
 model:
@@ -36,7 +60,7 @@ megatron:
 
 ### model
 
-- `hf_checkpoint`（必須）は、Hugging Face のモデル名か、checkpoint のディレクトリである。モデルの形、重み、tokenizer、log-mel の設定をここから読む。
+- `hf_checkpoint`（必須）は、HF Hub の model id か、checkpoint のディレクトリである。モデルの形、重み、tokenizer、log-mel の設定をここから読む。
 - `encoder` と `projector` には、`type` と、checkpoint の設定から変える値だけを書く。書かない値は checkpoint と同じになる。
 - `type` は checkpoint の component と同じものに限る。重みの形が変わる値を書くと、重みを読むときに、形が合わない parameter の名前を含むエラーになる。
 - `frozen_components` は、学習しない component の list である（例 `[encoder]`）。名前は `encoder`、`projector`、`language_model` から選ぶ。
