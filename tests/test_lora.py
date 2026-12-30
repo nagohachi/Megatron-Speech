@@ -512,17 +512,19 @@ def test_checkpoint_without_lora_loads_into_base(
     ("settings", "message"),
     [
         ({"r": 0, "lora_alpha": 8.0}, "r must be at least 1"),
+        ({"r": 4, "lora_alpha": 8.0, "target_modules": ()}, "target_modules must name"),
         (
             {"r": 4, "lora_alpha": 8.0, "target_modules": ("linear_qkv", "q_proj")},
             r"has \['q_proj'\]",
         ),
     ],
-    ids=["zero-rank", "hf-projection-name"],
+    ids=["zero-rank", "no-target", "hf-projection-name"],
 )
 def test_rejects_invalid_config(
     settings: dict[str, int | float | tuple[str, ...]], message: str
 ) -> None:
-    """Check that a rank below 1 or a target that is not Megatron's linear layer raises."""
+    """Check that a rank below 1, no target, or a target that is not Megatron's linear layer
+    raises."""
     with pytest.raises(ValueError, match=message):
         LoRAConfig(**settings)
 

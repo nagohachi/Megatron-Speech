@@ -34,9 +34,11 @@ class LoRAConfig:
     target_modules: tuple[str, ...] = LORA_TARGET_MODULES
 
     def __post_init__(self) -> None:
-        """Raise ValueError for a rank below 1 or a target that LoRA cannot adapt."""
+        """Raise ValueError for a rank below 1, no target, or a target that LoRA cannot adapt."""
         if self.r < 1:
             raise ValueError(f"r must be at least 1, got {self.r}")
+        if not self.target_modules:
+            raise ValueError(f"target_modules must name at least one of {LORA_TARGET_MODULES}")
         unknown_modules = set(self.target_modules) - set(LORA_TARGET_MODULES)
         if unknown_modules:
             raise ValueError(
