@@ -17,13 +17,16 @@ from transformers import AutoConfig
 
 from megatron_speech.conversion import CONFIG_READERS
 from megatron_speech.conversion.bridge import MappingBridge
-from megatron_speech.models.speech_llm import SpeechLLMConfig
+from megatron_speech.conversion.peft_adapter import PeftAdapterConverter
+from megatron_speech.models.speech_llm import SpeechLLMConfig, apply_component_lora
 
 logger = logging.getLogger(__name__)
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Write the weights of a Megatron checkpoint of a speech LLM as a Hugging Face checkpoint.
+    """Write the weights of a Megatron checkpoint of a speech LLM in the Hugging Face format.
+
+    A checkpoint of a training with LoRA becomes an adapter of PEFT, and others a whole checkpoint.
 
     The model is built from the run config that Megatron saves in the checkpoint, split over the
     processes of this run, whose number can differ from that of the training.
@@ -32,7 +35,8 @@ def main(argv: list[str] | None = None) -> None:
     def parse_args() -> argparse.Namespace:
         """Parse ``argv`` and check the directories before the model is built."""
         parser = argparse.ArgumentParser(
-            description="Write a Megatron checkpoint of a speech LLM in the Hugging Face format."
+            description="Write a Megatron checkpoint of a speech LLM in the Hugging Face format, "
+            "or as an adapter of PEFT if it was trained with LoRA."
         )
         parser.add_argument(
             "checkpoint_dir", type=Path, help="directory of one iteration, such as iter_0001000"
@@ -40,7 +44,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.add_argument(
             "hf_checkpoint",
             help="Hugging Face model id or directory that the training started from; its config, "
-            "tokenizer and processor files are copied",
+            "tokenizer and processor files are copied, except with LoRA",
         )
         parser.add_argument("output_dir", type=Path)
         args = parser.parse_args(argv)
@@ -78,6 +82,8 @@ def main(argv: list[str] | None = None) -> None:
         ProcessGroupCollection.use_mpu_process_groups(), wrap_with_ddp=False
     )
     model = unwrap_model(wrapped_model)
+    if config.lora_config is not None:
+        apply_component_lora(config, [model])
     state_dict = dist_checkpointing.load(
         {
             "model": model.sharded_state_dict(
@@ -91,9 +97,12 @@ def main(argv: list[str] | None = None) -> None:
         str(args.checkpoint_dir),
     )
     model.load_state_dict(state_dict["model"])
-    MappingBridge(mappings).save_hf_checkpoint(
-        [model], PreTrainedCausalLM.from_pretrained(args.hf_checkpoint), args.output_dir
-    )
+    if config.lora_config is not None:
+        PeftAdapterConverter(mappings).save_adapter(model, args.output_dir, args.hf_checkpoint)
+    else:
+        MappingBridge(mappings).save_hf_checkpoint(
+            [model], PreTrainedCausalLM.from_pretrained(args.hf_checkpoint), args.output_dir
+        )
     logger.info("wrote %s to %s", args.checkpoint_dir, args.output_dir)
     torch.distributed.destroy_process_group()
 
