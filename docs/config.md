@@ -36,7 +36,7 @@ megatron:
 
 ## speech LLM（`model.type: speech_llm`）
 
-Hugging Face（HF）形式の Qwen3-ASR から学習を始める recipe である。例は `configs/qwen3_asr/finetune_librispeech.yaml` にある。
+Hugging Face（HF）形式の Qwen3-ASR から学習を始める recipe である。例は、全パラメータを学習する `configs/qwen3_asr/finetune_librispeech.yaml` と、LLM の LoRA だけを学習する `configs/qwen3_asr/lora_librispeech.yaml` にある。データの準備から WER の測定までの手順は [Qwen3-ASR の学習から評価までの例](qwen3_asr.md)にある。
 
 ```yaml
 model:
@@ -64,7 +64,7 @@ megatron:
 - `encoder` と `projector` には、`type` と、checkpoint の設定から変える値だけを書く。書かない値は checkpoint と同じになる。
 - `type` は checkpoint の component と同じものに限る。重みの形が変わる値を書くと、重みを読むときに、形が合わない parameter の名前を含むエラーになる。
 - `frozen_components` は、学習しない component の list である（例 `[encoder]`）。名前は `encoder`、`projector`、`language_model` から選ぶ。
-- `lora` を書くと、`components` に挙げた component（`encoder` か `language_model`）の linear 層に LoRA を掛け、その component では LoRA の A と B だけを学習する。`r`（rank）と `lora_alpha`（更新に掛ける係数は `lora_alpha / r`）は必須で、`target_modules` は LoRA を掛ける Megatron の linear 層の名前の list である（既定は `[linear_qkv, linear_proj, linear_fc1, linear_fc2]`）。名前と値は HF PEFT の `LoraConfig` と同じ意味で、`linear_qkv` は HF の q・k・v、`linear_fc1` は gate と up に対応する。`frozen_components` と同じ component は挙げられない。例は `configs/qwen3_asr/lora_librispeech.yaml` にある。
+- `lora` を書くと、`components` に挙げた component（`encoder` か `language_model`）の linear 層に LoRA を掛け、その component では LoRA の A と B だけを学習する。`r`（rank）と `lora_alpha`（更新に掛ける係数は `lora_alpha / r`）は必須で、`target_modules` は LoRA を掛ける Megatron の linear 層の名前の list である（既定は `[linear_qkv, linear_proj, linear_fc1, linear_fc2]`）。名前と値は HF PEFT の `LoraConfig` と同じ意味で、`linear_qkv` は HF の q・k・v、`linear_fc1` は gate と up に対応する。`frozen_components` と同じ component は挙げられない。
 - `lora_adapter` に HF PEFT の adapter のディレクトリを書くと、LoRA の A と B をその値から始める。書かないときは、A は乱数、B は 0 から始める。adapter は `lora` で LoRA を掛けた層と同じ層を、同じ `r` と `lora_alpha` で持つ必要がある。LoRA を掛けずに学習する component の重みが adapter の `modules_to_save` にあれば、それも読む。ないときは `hf_checkpoint` の重みから始める。
 
 ### data

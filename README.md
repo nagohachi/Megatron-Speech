@@ -17,6 +17,8 @@ apptainer/run.sh --no-venv bash apptainer/setup_venv.sh
 
 コマンドはすべて `apptainer/run.sh` を付けて実行する。作業ディレクトリはリポジトリ直下になる。使う GPU は `CUDA_VISIBLE_DEVICES` で選ぶ。`<...>` には、使うファイルや名前を入れる。
 
+Qwen3-ASR を LibriSpeech で学習し、WER を測るまでを順に実行する例は [docs/qwen3_asr.md](docs/qwen3_asr.md) にある。
+
 ### データの準備
 
 コーパスを、学習と評価で読む lhotse Shar の形式に変換する。詳細は [docs/data.md](docs/data.md) にある。
@@ -36,7 +38,7 @@ CUDA_VISIBLE_DEVICES=0,1 apptainer/run.sh python -m torch.distributed.run --npro
 
 ### HF 形式への書き出し
 
-学習で保存した checkpoint を、Hugging Face（HF）の `transformers` で読める形式に変換する。詳細は [docs/export.md](docs/export.md) にある。
+学習で保存した checkpoint を、Hugging Face（HF）の `transformers` で読める形式に変換する。LoRA を使った学習の checkpoint は、HF の PEFT の adapter になる。詳細は [docs/export.md](docs/export.md) にある。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m torch.distributed.run --nproc-per-node 1 \
@@ -45,7 +47,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m torch.distributed.run --nproc-
 
 ### WER の測定
 
-HF 形式のモデルで発話を書き起こし、WER（word error rate）を測る。詳細は [docs/evaluation.md](docs/evaluation.md) にある。
+HF 形式のモデルで発話を書き起こし、WER（word error rate）を測る。PEFT の adapter を付けたモデルも測れる。詳細は [docs/evaluation.md](docs/evaluation.md) にある。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.evaluation.wer <recipe> <モデル> <Shar のディレクトリ> <出力先>
@@ -77,7 +79,7 @@ patches/                    Megatron-LM へのパッチ（現在は空）
 apptainer/                  コンテナの起動スクリプトと venv の構築
 megatron_speech/
   components/               speech LLM の component（encoder、projector、音声の head など）
-  conversion/               HF と Megatron の間の重みの変換と、HF 形式への書き出し
+  conversion/               HF と Megatron の間の重みと LoRA の変換と、HF 形式への書き出し
   data/                     学習の入力を作る処理（コーパスの recipe、Shar の書き出しなど）
   evaluation/               学習したモデルの評価（WER の測定）
   models/                   component と LLM を組み合わせたモデル
