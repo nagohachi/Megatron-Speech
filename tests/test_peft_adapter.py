@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import shutil
@@ -142,24 +143,26 @@ def test_logits_match_peft(model: MimoModel, peft_model: PeftModel, dtype: torch
         )
         return gather_from_tensor_model_parallel_region(logits)[0]
 
-    def run_reference() -> torch.Tensor:
-        """Run the utterances one by one through PEFT's model and join their logits."""
+    def run_reference(reference_model: PeftModel) -> torch.Tensor:
+        """Run the utterances one by one through ``reference_model`` and join their logits."""
         utterance_logits = []
         for example, mel in zip(examples, mels, strict=True):
             audio_inputs = build_hf_audio_inputs([mel], Qwen3ASREncoderConfig())
-            audio_inputs["input_features"] = audio_inputs["input_features"].to(peft_model.dtype)
+            audio_inputs["input_features"] = audio_inputs["input_features"].to(
+                reference_model.dtype
+            )
             input_ids = example.input_ids[None].cuda()
-            utterance_logits.append(peft_model(input_ids=input_ids, **audio_inputs).logits[0])
+            utterance_logits.append(reference_model(input_ids=input_ids, **audio_inputs).logits[0])
         return torch.cat(utterance_logits)
 
     with torch.no_grad():
-        logits, expected = calc_model_logits(), run_reference()
+        logits, expected = calc_model_logits(), run_reference(peft_model)
         with peft_model.disable_adapter():
-            adapter_effect = calc_relative_error(run_reference(), expected)
+            adapter_effect = calc_relative_error(run_reference(peft_model), expected)
         if dtype == torch.bfloat16:
-            peft_model.to(dtype)  # A and B, which the model under test holds in bf16, stay the same
+            bf16_logits = run_reference(copy.deepcopy(peft_model).to(dtype))
             error = calc_norm_relative_error(logits, expected) / calc_norm_relative_error(
-                run_reference(), expected
+                bf16_logits, expected
             )
             limit = BF16_ERROR_RATIO_LIMIT
         else:
