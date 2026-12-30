@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,10 @@ HF_CONFIG = Qwen3ASRConfig(
     tie_word_embeddings=False,
 )
 MAX_NEW_TOKENS = 12
+WITH_ONE_PROCESS = pytest.mark.skipif(
+    int(os.environ.get("WORLD_SIZE", "1")) > 1,
+    reason="lhotse's sampler would divide the utterances among the processes",
+)
 
 
 def calc_num_word_errors(reference: list[str], hypothesis: list[str]) -> int:
@@ -144,6 +149,7 @@ def read_utterances(output_dir: Path) -> list[dict[str, str]]:
 
 
 @pytest.mark.gpu
+@WITH_ONE_PROCESS
 def test_hypotheses_match_hf(
     utterances: list[dict[str, str]], hf_transcripts: dict[str, str]
 ) -> None:
@@ -154,6 +160,7 @@ def test_hypotheses_match_hf(
 
 
 @pytest.mark.gpu
+@WITH_ONE_PROCESS
 def test_wer_matches_edit_distance(output_dir: Path, utterances: list[dict[str, str]]) -> None:
     """Check that the WER is the word edits of all utterances divided by the reference words."""
     references = [utterance["normalized_reference"].split() for utterance in utterances]

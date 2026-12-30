@@ -97,6 +97,8 @@ def build_training_command(
         command += ["--nproc-per-node", str(tensor_parallel_size)]
         command += ["-m", "megatron_speech.training.train", "--config", str(config_path)]
         command += [f"megatron.tensor-model-parallel-size={tensor_parallel_size}", *overrides]
+        # The tests of other modules leave up to 46 GB in this process's cache.
+        torch.cuda.empty_cache()
         process = subprocess.run(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False
         )
