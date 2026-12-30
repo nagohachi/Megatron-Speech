@@ -1,11 +1,12 @@
-# Fine-tuning of Qwen3-ASR-1.7B on LibriSpeech train-clean-100 with LoRA on the LLM, from the
-# settings of finetune_librispeech.yaml.
+# Fine-tuning of Qwen3-ASR-1.7B on LibriSpeech train-clean-100 with LoRA on the LLM and the
+# encoder and the projector frozen, from the settings of finetune_librispeech.yaml.
 #
 #   CUDA_VISIBLE_DEVICES=0,1 apptainer/run.sh python -m torch.distributed.run --nproc-per-node 2 \
 #       -m megatron_speech.training.train --config configs/qwen3_asr/lora_librispeech.yaml
 base: finetune_librispeech.yaml
 
 model:
+  frozen_components: [encoder, projector]
   lora: {components: [language_model], r: 16, lora_alpha: 32}
 
 megatron:

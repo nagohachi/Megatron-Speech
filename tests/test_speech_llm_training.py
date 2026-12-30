@@ -205,17 +205,25 @@ def test_frozen_encoder_keeps_hf_weights(
     assert not torch.equal(checkpoint_projector_weight, hf_projector_weight)
 
 
+@pytest.mark.parametrize("tensor_parallel_size", [1, 2], ids=["tp1", "tp2"])
 def test_lora_trains_adapters_and_keeps_hf_weights(
-    run_training: Callable[..., str], hf_loss: float, hf_dir: Path, tmp_path: Path
+    run_training: Callable[..., str],
+    hf_loss: float,
+    hf_dir: Path,
+    tmp_path: Path,
+    tensor_parallel_size: int,
 ) -> None:
     """Check that ``model.lora`` starts from the Hugging Face loss and trains only the adapters
     of the LLM, whose own weights the checkpoint keeps under their names without LoRA."""
+    if torch.cuda.device_count() < tensor_parallel_size:
+        pytest.skip("needs a GPU for each tensor parallel rank")
     log = run_training(
         "model.lora={components: [language_model], r: 4, lora_alpha: 8}",
         "megatron.train-iters=2",
         "megatron.bf16=False",
         "data.valid_shar_dirs=[]",
         f"megatron.save={tmp_path}",
+        tensor_parallel_size=tensor_parallel_size,
     )
     first_loss = float(re.findall(r"iteration +1/.* lm loss: (\S+) ", log)[0])
     assert abs(first_loss - hf_loss) / hf_loss < TOLERANCES[torch.float32]
