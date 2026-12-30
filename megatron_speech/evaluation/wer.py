@@ -8,6 +8,8 @@ import jiwer
 import torch
 from lhotse import CutSet
 from lhotse.dataset import DynamicCutSampler
+from peft import PeftModel
+from peft.utils import CONFIG_NAME
 from transformers import BatchFeature, Qwen3ASRForConditionalGeneration, Qwen3ASRProcessor
 
 from megatron_speech.data.dataset import read_transcript
@@ -24,7 +26,7 @@ def main(argv: list[str] | None = None) -> None:
     """
 
     def parse_args() -> argparse.Namespace:
-        """Parse ``argv`` and check that the shards exist before the model is loaded."""
+        """Parse ``argv`` and check the directories before the model is loaded."""
         parser = argparse.ArgumentParser(
             description="Measure the word error rate of a Qwen3-ASR model in the Hugging Face "
             "format. The dtype and the generation config are those of the checkpoint."
@@ -33,6 +35,11 @@ def main(argv: list[str] | None = None) -> None:
         parser.add_argument("model", help="Hugging Face model id or checkpoint directory")
         parser.add_argument("shar_dir", type=Path, help="directory of the lhotse Shar shards")
         parser.add_argument("output_dir", type=Path)
+        parser.add_argument(
+            "--adapter",
+            type=Path,
+            help="directory of a PEFT adapter that was trained from the model",
+        )
         parser.add_argument(
             "--language",
             help="language that is forced, such as English; by default, the model detects it",
@@ -48,6 +55,8 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f"--max-batch-duration must be positive, got {args.max_batch_duration}")
         if not any(args.shar_dir.glob("cuts.*.jsonl.gz")):
             parser.error(f"shar_dir has no Shar shards: {args.shar_dir}")
+        if args.adapter is not None and not (args.adapter / CONFIG_NAME).is_file():
+            parser.error(f"--adapter has no {CONFIG_NAME}: {args.adapter}")
         return args
 
     args = parse_args()
@@ -55,7 +64,11 @@ def main(argv: list[str] | None = None) -> None:
 
     normalize = RECIPES[args.recipe]().normalize_for_scoring
     processor = Qwen3ASRProcessor.from_pretrained(args.model)
-    model = Qwen3ASRForConditionalGeneration.from_pretrained(args.model, dtype="auto").cuda().eval()
+    model = Qwen3ASRForConditionalGeneration.from_pretrained(args.model, dtype="auto")
+    if args.adapter is not None:
+        # By default, PEFT computes a bf16 adapter in fp32, unlike the training.
+        model = PeftModel.from_pretrained(model, args.adapter, autocast_adapter_dtype=False)
+    model.cuda().eval()
 
     @torch.inference_mode()
     def transcribe(cuts: CutSet) -> list[str]:
@@ -139,7 +152,9 @@ def main(argv: list[str] | None = None) -> None:
 
     summary = calc_summary()
     write_results()
-    logger.info("WER of %s on %s: %.2f%%", args.model, args.shar_dir, 100 * summary["wer"])
+    logger.info(
+        "WER of %s on %s: %.2f%%", args.adapter or args.model, args.shar_dir, 100 * summary["wer"]
+    )
 
 
 if __name__ == "__main__":
