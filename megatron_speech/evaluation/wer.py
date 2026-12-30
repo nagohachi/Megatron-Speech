@@ -153,7 +153,11 @@ def main(argv: list[str] | None = None) -> None:
     summary = calc_summary()
     write_results()
     logger.info(
-        "WER of %s on %s: %.2f%%", args.adapter or args.model, args.shar_dir, 100 * summary["wer"]
+        "WER of %s with the adapter %s on %s: %.2f%%",
+        args.model,
+        args.adapter,
+        args.shar_dir,
+        100 * summary["wer"],
     )
 
 
