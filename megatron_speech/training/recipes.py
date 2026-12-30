@@ -11,11 +11,13 @@ from argparse import ArgumentParser, Namespace
 from collections.abc import Callable
 from dataclasses import fields
 from functools import partial
+from pathlib import Path
 from typing import ClassVar, TypedDict
 
 import torch
 from megatron.bridge.models.hf_pretrained.causal_lm import PreTrainedCausalLM
 from megatron.core.enums import ModelType
+from megatron.core.transformer import MegatronModule
 from megatron.training import pretrain
 from megatron.training.argument_utils import (
     gpt_config_from_args,
@@ -26,11 +28,13 @@ from megatron.training.arguments import parse_and_validate_args
 from megatron.training.config import DataConfig, PretrainConfigContainer
 from megatron.training.global_vars import get_run_config, set_run_config
 from megatron.training.models.base import ModelConfig
+from peft.utils import CONFIG_NAME
 from torch.utils.data import Dataset
 from transformers import AutoConfig, AutoProcessor, Qwen3ASRConfig
 
 from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMelConfig
 from megatron_speech.conversion.bridge import MappingBridge
+from megatron_speech.conversion.peft_adapter import PeftAdapterConverter
 from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
 from megatron_speech.data.provider import AudioTextDataConfig, AudioTextDatasetsProvider
 from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
@@ -184,7 +188,8 @@ class SpeechLLMRecipe(Recipe):
 
     - Shape: the components and the LLM of ``model.hf_checkpoint``; the values that the run
       config writes under ``model`` and ``megatron`` replace those of the checkpoint.
-    - Weights: read from the checkpoint each time the model is built.
+    - Weights: read from the checkpoint each time the model is built, and A and B of LoRA from
+      the PEFT adapter of ``model.lora_adapter``, if it is set.
     - Data: lhotse Shar shards, packed into rows by ``AudioTextDatasetsProvider``.
     """
 
@@ -197,6 +202,7 @@ class SpeechLLMRecipe(Recipe):
         "audio_token_id",
         "frozen_components",
         "lora",
+        "lora_adapter",
     }
     # Megatron arguments that the data loader and the loss are written for.
     FIXED_MEGATRON_ARGS: ClassVar[ConfigDict] = {
@@ -215,7 +221,9 @@ class SpeechLLMRecipe(Recipe):
             When ``model`` has an unknown setting, when ``model.hf_checkpoint`` is missing or is no
             Qwen3-ASR, when a component has another type than the checkpoint's, when
             ``data.language`` is missing, when ``data.force_language`` is no bool, or when
-            ``AudioTextDataConfig`` rejects the other settings of ``data``.
+            ``AudioTextDataConfig`` rejects the other settings of ``data``, or when
+            ``model.lora_adapter`` is set without ``model.lora`` or is not the directory of a PEFT
+            adapter.
         """
 
         def load_hf_config() -> Qwen3ASRConfig:
@@ -253,6 +261,19 @@ class SpeechLLMRecipe(Recipe):
         self.hf_checkpoint = cfg["model"].get("hf_checkpoint")
         self.config_reader = Qwen3ASRConfigReader(load_hf_config())
         self.model_section = merge_model_section()
+        lora_adapter = cfg["model"].get("lora_adapter")
+        if lora_adapter is not None and not isinstance(lora_adapter, str):
+            raise ValueError(
+                f"model.lora_adapter must be the directory of a PEFT adapter, got {lora_adapter!r}"
+            )
+        if lora_adapter is not None and "lora" not in cfg["model"]:
+            raise ValueError("model.lora_adapter needs model.lora, which adds the LoRA layers")
+        self.lora_adapter = None if lora_adapter is None else Path(lora_adapter)
+        if self.lora_adapter is not None and not (self.lora_adapter / CONFIG_NAME).is_file():
+            raise ValueError(
+                f"model.lora_adapter={lora_adapter} is not the directory of a PEFT adapter: it has "
+                f"no {CONFIG_NAME}"
+            )
         data_section = dict(cfg["data"])
         self.language = data_section.pop("language", None)
         if not isinstance(self.language, str):
@@ -298,17 +319,29 @@ class SpeechLLMRecipe(Recipe):
     def build_model_config(self, args: Namespace) -> ModelConfig:
         """Build the speech LLM config, with the hooks that load the weights and add LoRA.
 
-        The hook that adds LoRA comes only with ``model.lora``.
+        The hook that adds LoRA comes only with ``model.lora``, and the one that copies the PEFT
+        adapter into it only with ``model.lora_adapter``.
         """
+
+        def load_lora_adapter(models: list[MegatronModule]) -> list[MegatronModule]:
+            """Copy A and B of the adapter of ``model.lora_adapter`` into each speech LLM."""
+            converter = PeftAdapterConverter(mappings)
+            for model in models:
+                converter.load_adapter(model, self.lora_adapter)
+            return models
+
         model_config = SpeechLLMConfig.build(gpt_config_from_args(args), self.model_section)
+        mappings = self.config_reader.build_mappings()
         model_config.pre_wrap_hooks.append(
             partial(
-                MappingBridge(self.config_reader.build_mappings()).load_weights_hf_to_megatron,
+                MappingBridge(mappings).load_weights_hf_to_megatron,
                 PreTrainedCausalLM.from_pretrained(self.hf_checkpoint),
             )
         )
         if model_config.lora_config is not None:
             model_config.pre_wrap_hooks.append(partial(apply_component_lora, model_config))
+        if self.lora_adapter is not None:
+            model_config.pre_wrap_hooks.append(load_lora_adapter)
         return model_config
 
     def build_log_mel_config(self) -> Qwen3ASRLogMelConfig:

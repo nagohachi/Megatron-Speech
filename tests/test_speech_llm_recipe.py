@@ -15,6 +15,7 @@ RUN_CONFIG = {
     },
     "megatron": {"lr": 1.0e-5},
 }
+LORA_SECTION = {"components": ["language_model"], "r": 4, "lora_alpha": 8}
 
 
 def test_shipped_config_is_accepted() -> None:
@@ -65,6 +66,15 @@ def test_rejects_change_of_fixed_megatron_arg() -> None:
             {"model": {"projector": {"type": "qformer"}}},
             r"model\.projector\.type='qformer' differs",
         ),
+        ({"model": {"lora_adapter": "adapter"}}, r"model\.lora_adapter needs model\.lora"),
+        (
+            {"model": {"lora": LORA_SECTION, "lora_adapter": ["adapter"]}},
+            r"model\.lora_adapter must be the directory",
+        ),
+        (
+            {"model": {"lora": LORA_SECTION, "lora_adapter": "missing_adapter"}},
+            r"model\.lora_adapter=missing_adapter is not the directory of a PEFT adapter",
+        ),
         ({"data": {"language": None}}, r"data\.language must be the full name"),
         ({"data": {"force_language": "false"}}, r"data\.force_language must be true or false"),
         ({"data": {"num_worker": 2}}, r"data has no settings \['num_worker'\]"),
@@ -82,6 +92,9 @@ def test_rejects_change_of_fixed_megatron_arg() -> None:
         "checkpoint",
         "unknown-model",
         "component-type",
+        "adapter-without-lora",
+        "adapter-list",
+        "adapter-missing",
         "language",
         "force-language",
         "unknown-data",
