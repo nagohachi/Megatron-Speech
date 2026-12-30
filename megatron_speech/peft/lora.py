@@ -234,8 +234,14 @@ class LoRALinear(torch.nn.Module):
         sharded_offsets: tuple[tuple[int, int, int], ...] = (),
         metadata: dict[str, bool] | None = None,
     ) -> ShardedStateDict:
-        """Return the base's sharded state, and A and B split over TP as they are held."""
-        sharded_state = self.base.sharded_state_dict(f"{prefix}base.", sharded_offsets, metadata)
+        """Return the base's sharded state, and A and B split over TP as they are held.
+
+        The base's state keeps the keys of the layer without LoRA, both in the checkpoint and in
+        the returned dict, so that a checkpoint saved without LoRA loads into the base, and so
+        that Megatron's MLP finds a gated linear_fc1 by its keys and saves it as it does without
+        LoRA. ``_load_from_state_dict`` moves these keys under ``base.`` when the state loads.
+        """
+        sharded_state = self.base.sharded_state_dict(prefix, sharded_offsets, metadata)
         adapter_state = {"lora_a": self.lora_a} | {
             f"lora_b.{index}": lora_b for index, lora_b in enumerate(self.lora_b)
         }
@@ -253,6 +259,25 @@ class LoRALinear(torch.nn.Module):
             )
         )
         return sharded_state
+
+    def _load_from_state_dict(
+        self,
+        state_dict: dict[str, torch.Tensor],
+        prefix: str,
+        local_metadata: dict[str, int],
+        strict: bool,
+        missing_keys: list[str],
+        unexpected_keys: list[str],
+        error_msgs: list[str],
+    ) -> None:
+        """Move the base's keys, which carry no ``base.`` in a checkpoint, under ``base.``."""
+        for key in [key for key in state_dict if key.startswith(prefix)]:
+            name = key.removeprefix(prefix)
+            if not name.startswith(("lora_", "base.")):
+                state_dict[f"{prefix}base.{name}"] = state_dict.pop(key)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
 
 
 def apply_lora(module: torch.nn.Module, lora_config: LoRAConfig) -> int:

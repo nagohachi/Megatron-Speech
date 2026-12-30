@@ -482,6 +482,32 @@ def test_checkpoint_restores_adapters(
         assert torch.equal(param, saved_params[name]), name
 
 
+@WITH_LAYER_KINDS
+def test_checkpoint_without_lora_loads_into_base(
+    plain_layer: TransformerLayer, new_lora_layer: TransformerLayer, tmp_path: Path
+) -> None:
+    """Check that a checkpoint saved without LoRA loads into the layers that LoRA wraps."""
+    with torch.no_grad():
+        for param in plain_layer.parameters():
+            param.add_(1.0)
+    checkpoint_dir = take_rank0_path(tmp_path)
+    dist_checkpointing.save(plain_layer.sharded_state_dict(), checkpoint_dir)
+    base_state = {
+        key: value
+        for key, value in new_lora_layer.sharded_state_dict().items()
+        if ".lora_" not in key
+    }
+    new_lora_layer.load_state_dict(
+        dist_checkpointing.load(base_state, checkpoint_dir), strict=False
+    )
+    lora_params = dict(new_lora_layer.named_parameters())
+    for name, param in plain_layer.named_parameters():
+        module_name, _, param_name = name.rpartition(".")
+        if module_name.endswith(LORA_TARGET_MODULES):
+            name = f"{module_name}.base.{param_name}"
+        assert torch.equal(lora_params[name], param), name
+
+
 @pytest.mark.parametrize(
     ("settings", "message"),
     [
