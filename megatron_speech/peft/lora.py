@@ -177,7 +177,7 @@ class LoRALinear(torch.nn.Module):
         bias
             Bias that the base returns apart from its output, or None, unchanged.
         """
-        group = self.base.tp_group
+        tp_group = self.base.tp_group
 
         def normalize_input() -> torch.Tensor:
             """Compute again the norm that a base with a fused input norm applies to ``x``."""
@@ -192,15 +192,15 @@ class LoRALinear(torch.nn.Module):
                 x, (x.shape[-1],), weight, self.base.layer_norm_bias, self.config.layernorm_epsilon
             )
 
-        def communicate(hidden: torch.Tensor) -> torch.Tensor:
+        def communicate(lora_a_output: torch.Tensor) -> torch.Tensor:
             """Bring ``A x`` of this rank to the tokens and features that B of this rank takes."""
             if self.parallel_mode == "column" and self.config.sequence_parallel:
-                return gather_from_sequence_parallel_region(hidden, group=group)
+                return gather_from_sequence_parallel_region(lora_a_output, group=tp_group)
             if self.parallel_mode == "column":
-                return copy_to_tensor_model_parallel_region(hidden, group=group)
+                return copy_to_tensor_model_parallel_region(lora_a_output, group=tp_group)
             if self.config.sequence_parallel:
-                return reduce_scatter_to_sequence_parallel_region(hidden, group=group)
-            return reduce_from_tensor_model_parallel_region(hidden, group=group)
+                return reduce_scatter_to_sequence_parallel_region(lora_a_output, group=tp_group)
+            return reduce_from_tensor_model_parallel_region(lora_a_output, group=tp_group)
 
         def join_projection_outputs(projection_outputs: list[torch.Tensor]) -> torch.Tensor:
             """Join the outputs of the projections in the order of the base's output features."""
@@ -217,12 +217,12 @@ class LoRALinear(torch.nn.Module):
         output, bias = self.base(x)
         if isinstance(self.base, TELayerNormColumnParallelLinear):
             x = normalize_input()
-        hidden = communicate(torch.nn.functional.linear(x, self.lora_a))
+        lora_a_output = communicate(torch.nn.functional.linear(x, self.lora_a))
         update = join_projection_outputs(
             [
-                torch.nn.functional.linear(projection_hidden, lora_b)
-                for projection_hidden, lora_b in zip(
-                    hidden.split(self.r, dim=-1), self.lora_b, strict=True
+                torch.nn.functional.linear(projection_lora_a_output, lora_b)
+                for projection_lora_a_output, lora_b in zip(
+                    lora_a_output.split(self.r, dim=-1), self.lora_b, strict=True
                 )
             ]
         )
