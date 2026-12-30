@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> None:
         parser.add_argument(
             "hf_checkpoint",
             help="Hugging Face model id or directory that the training started from; its config, "
-            "tokenizer and processor files are copied, except with LoRA",
+            "tokenizer and processor files are copied, or with LoRA, its id or absolute path is "
+            "written in the adapter instead",
         )
         parser.add_argument("output_dir", type=Path)
         args = parser.parse_args(argv)
@@ -98,7 +99,10 @@ def main(argv: list[str] | None = None) -> None:
     )
     model.load_state_dict(state_dict["model"])
     if config.lora_config is not None:
-        PeftAdapterConverter(mappings).save_adapter(model, args.output_dir, args.hf_checkpoint)
+        hf_directory = Path(args.hf_checkpoint)
+        # A relative path would not lead to the base model from another working directory.
+        base_model = str(hf_directory.absolute()) if hf_directory.is_dir() else args.hf_checkpoint
+        PeftAdapterConverter(mappings).save_adapter(model, args.output_dir, base_model)
     else:
         MappingBridge(mappings).save_hf_checkpoint(
             [model], PreTrainedCausalLM.from_pretrained(args.hf_checkpoint), args.output_dir

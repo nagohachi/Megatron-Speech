@@ -130,8 +130,9 @@ def export_checkpoint(
             [
                 *(sys.executable, "-m", "torch.distributed.run", "--standalone"),
                 *("--nproc-per-node", "1", "-m", "megatron_speech.conversion.export"),
-                *(checkpoint_dir, hf_dir, work_dir / "exported"),
+                *(checkpoint_dir, hf_dir.name, work_dir / "exported"),
             ],
+            cwd=hf_dir.parent,  # the tests read an adapter's base model from another directory
             env=env,
             check=True,
         )
