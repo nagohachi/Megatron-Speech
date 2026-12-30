@@ -445,7 +445,7 @@ def test_load_rejects_other_rank(
     copied_adapter_dir: Path,
 ) -> None:
     """Check that an adapter with the model's scale but a smaller rank in the LLM is not loaded."""
-    kept_rank = 2
+    kept_rank = LLM_LORA_CONFIG.r // 2
     weights_path = copied_adapter_dir / SAFETENSORS_WEIGHTS_NAME
     weights = {
         # A is [rank, num_input_features] and B is [num_output_features, rank].
