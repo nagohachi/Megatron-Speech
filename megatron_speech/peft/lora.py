@@ -246,7 +246,7 @@ class LoRALinear(torch.nn.Module):
         self,
         prefix: str = "",
         sharded_offsets: tuple[tuple[int, int, int], ...] = (),
-        metadata: dict[str, bool] | None = None,
+        metadata: dict[str, torch.distributed.ProcessGroup | bool | str] | None = None,
     ) -> ShardedStateDict:
         """Return the base's sharded state, and A and B split over TP as they are held.
 
