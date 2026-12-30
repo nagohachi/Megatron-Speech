@@ -266,7 +266,7 @@ class SpeechLLMRecipe(Recipe):
             raise ValueError(
                 f"model.lora_adapter must be the directory of a PEFT adapter, got {lora_adapter!r}"
             )
-        if lora_adapter is not None and "lora" not in cfg["model"]:
+        if lora_adapter is not None and cfg["model"].get("lora") is None:
             raise ValueError("model.lora_adapter needs model.lora, which adds the LoRA layers")
         self.lora_adapter = None if lora_adapter is None else Path(lora_adapter)
         if self.lora_adapter is not None and not (self.lora_adapter / CONFIG_NAME).is_file():

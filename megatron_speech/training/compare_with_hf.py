@@ -103,8 +103,9 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO)
     run_config = build_run_config()
     args.output_dir.mkdir(parents=True)
-    if "lora" in run_config["model"] and "lora_adapter" not in run_config["model"]:
-        run_config["model"]["lora_adapter"] = str(write_initial_adapter())
+    model_section = run_config["model"]
+    if model_section.get("lora") is not None and model_section.get("lora_adapter") is None:
+        model_section["lora_adapter"] = str(write_initial_adapter())
     megatron_steps = train_with_megatron()
     hf_steps = HFTrainer(
         RunConfigLoader.merge_dicts(run_config, {"megatron": {"tensor-model-parallel-size": 1}})
