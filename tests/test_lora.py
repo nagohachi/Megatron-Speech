@@ -415,7 +415,7 @@ def build_new_lora_layer(
 ) -> TransformerLayer:
     """Build a layer like ``plain_layer`` and apply LoRA to it as training does."""
     layer = build_layer(plain_config, layer_kind)
-    assert apply_lora(layer, LORA_CONFIG) == len(LORA_TARGET_MODULES)
+    apply_lora(layer, LORA_CONFIG)
     return layer
 
 
@@ -536,6 +536,16 @@ def test_rejects_module_without_targets() -> None:
     with pytest.raises(ValueError, match="has no layer of target_modules"):
         apply_lora(module, LORA_CONFIG)
     assert all(param.requires_grad for param in module.parameters())
+
+
+@WITH_LAYER_KINDS
+def test_adapts_every_target_by_default(plain_layer: TransformerLayer) -> None:
+    """Check that the default ``target_modules`` replace the four linear layers of the layer."""
+    assert apply_lora(plain_layer, LORA_CONFIG) == len(LORA_TARGET_MODULES)
+    adapted_names = {
+        name for name, module in plain_layer.named_modules() if isinstance(module, LoRALinear)
+    }
+    assert {name.rpartition(".")[2] for name in adapted_names} == set(LORA_TARGET_MODULES)
 
 
 @WITH_LAYER_KINDS
