@@ -229,12 +229,16 @@ def test_load_rejects_missing_layers(
     model: MimoModel, converter: PeftAdapterConverter, adapter_dir: Path, dtype: torch.dtype
 ) -> None:
     """Check that an adapter is not loaded when one of its layers has no LoRA in the model."""
-    encoder = model.modality_submodules[AUDIO_MODALITY].encoders[ENCODER_NAME]
-    mlp = encoder.transformer.layers[0].mlp
-    lora_layer = mlp.linear_fc1
-    mlp.linear_fc1 = lora_layer.base
+    [lora_name] = [
+        name
+        for name, _ in model.named_modules()
+        if name.endswith("transformer.layers.0.mlp.linear_fc1")
+    ]
+    parent_name, _, child_name = lora_name.rpartition(".")
+    parent, lora_layer = model.get_submodule(parent_name), model.get_submodule(lora_name)
+    setattr(parent, child_name, lora_layer.base)
     try:
         with pytest.raises(ValueError, match=r"2 weights are only in the adapter"):
             converter.load_adapter(model, adapter_dir)
     finally:
-        mlp.linear_fc1 = lora_layer
+        setattr(parent, child_name, lora_layer)
