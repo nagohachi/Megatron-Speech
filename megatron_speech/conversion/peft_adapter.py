@@ -26,6 +26,14 @@ def _get_hf_weight_names(mapping: MegatronParamMapping) -> dict[str, str]:
     return hf_param if isinstance(hf_param, dict) else {"": hf_param}
 
 
+def _get_tied_embeddings(model: torch.nn.Module) -> torch.nn.Parameter | None:
+    """Return the embeddings of the LLM of ``model`` if its output layer shares them."""
+    language_model = model.language_model
+    if not language_model.share_embeddings_and_output_weights:
+        return None
+    return language_model.embedding.word_embeddings.weight
+
+
 class PeftAdapterConverter:
     """Converter of the LoRA of a trained model to and from an adapter of Hugging Face PEFT.
 
@@ -87,12 +95,7 @@ class PeftAdapterConverter:
         ValueError
             When a trained parameter is not in the table.
         """
-        language_model = model.language_model
-        tied_embeddings = (
-            language_model.embedding.word_embeddings.weight
-            if language_model.share_embeddings_and_output_weights
-            else None
-        )
+        tied_embeddings = _get_tied_embeddings(model)
         param_mappings = {}
         for name, param in model.named_parameters():
             if not param.requires_grad or ".lora_" in name or param is tied_embeddings:
@@ -127,11 +130,8 @@ class PeftAdapterConverter:
         ValueError
             When the model trains embeddings that the output layer shares.
         """
-        language_model = model.language_model
-        if (
-            language_model.share_embeddings_and_output_weights
-            and language_model.embedding.word_embeddings.weight.requires_grad
-        ):
+        tied_embeddings = _get_tied_embeddings(model)
+        if tied_embeddings is not None and tied_embeddings.requires_grad:
             raise ValueError(
                 "an adapter of PEFT cannot hold trained embeddings that the output layer shares; "
                 "freeze the LLM or adapt it with LoRA"
