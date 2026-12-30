@@ -19,12 +19,14 @@ logger = logging.getLogger(__name__)
 NUM_STEPS = 5
 # Megatron logs the loss with 7 digits and the gradient norm with 3 decimals.
 ROUNDING_ERRORS = {"loss": 0.0, "grad_norm": 5e-4}
-# Overrides of the run config for each way of training: every weight, and LoRA together with
-# frozen components, where the projector is frozen or is the only component trained whole.
+# Overrides of the run config for each way of training: every weight, a frozen component, and
+# LoRA together with frozen components, where the projector is frozen or is the only component
+# trained whole.
 WITH_TRAINED_WEIGHTS = pytest.mark.parametrize(
     "training_overrides",
     [
         [],
+        ["model.frozen_components=[encoder]"],
         [
             "model.lora={components: [encoder, language_model], r: 4, lora_alpha: 8}",
             "model.frozen_components=[projector]",
@@ -34,7 +36,7 @@ WITH_TRAINED_WEIGHTS = pytest.mark.parametrize(
             "model.frozen_components=[encoder]",
         ],
     ],
-    ids=["full", "lora-encoder-llm", "lora-llm-frozen-encoder"],
+    ids=["full", "frozen-encoder", "lora-encoder-llm", "lora-llm-frozen-encoder"],
 )
 
 
