@@ -90,6 +90,9 @@ docs/                       文書
 
 ## 上流の更新
 
-Megatron-LM の固定コミットは月に 1 回程度まとめて進める。進めるときは `git -C third_party/Megatron-LM checkout <commit>` のあと、上のテストが通ることを確かめてからコミットする。
+Megatron-LM の固定コミットは月に 1 回程度まとめて進める。進めるときは `git -C third_party/Megatron-LM checkout <commit>` の前と後で、次の 2 つを実行して比べ、確かめてからコミットする。
+
+- [テスト](#テスト): 新しく失敗するテストがないこと。
+- [HF との学習の比較](docs/training_comparison.md): 最初の数 step の loss と grad norm の HF との差が、大きくなっていないこと。
 
 Megatron-Bridge（HF と Megatron の重みの変換規則に使う）は、`apptainer/setup_venv.sh` の `MEGATRON_BRIDGE_COMMIT` で固定している。Megatron-LM を進めるときは、Megatron-Bridge も、その Megatron-LM に近いコミットを固定している版に進める。
