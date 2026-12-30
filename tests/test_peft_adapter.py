@@ -360,6 +360,18 @@ def test_load_restores_adapter(
         assert torch.equal(param, saved_params[name]), name
 
 
+@pytest.fixture(name="copied_adapter_dir")
+def copy_adapter(adapter_dir: Path, tmp_path: Path) -> Path:
+    """Copy the written adapter for a test that changes it."""
+    return Path(shutil.copytree(adapter_dir, tmp_path / "adapter"))
+
+
+def change_adapter_config(directory: Path, changed_settings: dict[str, float | bool]) -> None:
+    """Write ``changed_settings`` over those of the adapter in ``directory``."""
+    config_path = directory / "adapter_config.json"
+    config_path.write_text(json.dumps(json.loads(config_path.read_text()) | changed_settings))
+
+
 @pytest.mark.parametrize(
     ("changed_settings", "message"),
     [
@@ -371,44 +383,34 @@ def test_load_restores_adapter(
 def test_load_rejects_other_scale(
     model: DistributedDataParallel,
     converter: PeftAdapterConverter,
-    adapter_dir: Path,
-    tmp_path: Path,
+    copied_adapter_dir: Path,
     changed_settings: dict[str, float | bool],
     message: str,
 ) -> None:
     """Check that an adapter whose scale differs from the model's is not loaded."""
-    changed_dir = tmp_path / "changed"
-    shutil.copytree(adapter_dir, changed_dir)
-    config_path = changed_dir / "adapter_config.json"
-    config_path.write_text(json.dumps(json.loads(config_path.read_text()) | changed_settings))
+    change_adapter_config(copied_adapter_dir, changed_settings)
     with pytest.raises(ValueError, match=message):
-        converter.load_adapter(unwrap_model(model), changed_dir)
+        converter.load_adapter(unwrap_model(model), copied_adapter_dir)
 
 
 def test_load_rejects_other_rank(
     model: DistributedDataParallel,
     converter: PeftAdapterConverter,
-    adapter_dir: Path,
-    tmp_path: Path,
+    copied_adapter_dir: Path,
 ) -> None:
     """Check that an adapter with the model's scale but a smaller rank in the LLM is not loaded."""
-    changed_dir = tmp_path / "changed"
-    shutil.copytree(adapter_dir, changed_dir)
     kept_rank = ENCODER_LORA_CONFIG.r  # the encoder's adapters stay as they are
-    weights_path = changed_dir / "adapter_model.safetensors"
+    weights_path = copied_adapter_dir / "adapter_model.safetensors"
     weights = {
         # A is [rank, num_input_features] and B is [num_output_features, rank].
         name: weight.narrow(0 if ".lora_A." in name else 1, 0, kept_rank).contiguous()
         for name, weight in load_file(weights_path).items()
     }
     save_file(weights, weights_path)
-    config_path = changed_dir / "adapter_config.json"
     lora_alpha = LLM_LORA_CONFIG.lora_alpha * kept_rank / LLM_LORA_CONFIG.r
-    config_path.write_text(
-        json.dumps(json.loads(config_path.read_text()) | {"lora_alpha": lora_alpha})
-    )
+    change_adapter_config(copied_adapter_dir, {"lora_alpha": lora_alpha})
     with pytest.raises(ValueError, match=r"has r=2 and lora_alpha=4.0 in .*, but r=4 "):
-        converter.load_adapter(unwrap_model(model), changed_dir)
+        converter.load_adapter(unwrap_model(model), copied_adapter_dir)
 
 
 def test_load_rejects_missing_layers(
