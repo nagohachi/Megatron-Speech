@@ -1,5 +1,6 @@
 import math
 from pathlib import Path
+from statistics import mode
 
 import torch
 from megatron.bridge.models.conversion.mapping_registry import MegatronMappingRegistry
@@ -67,6 +68,21 @@ class PeftAdapterConverter:
         collective; rank 0 writes the files, and every rank returns once they are written.
         """
         weights, lora_ranks, lora_alphas = {}, {}, {}
+
+        def build_peft_config() -> LoraConfig:
+            """Build PEFT's settings, with the most common rank and alpha as the defaults."""
+            default_rank, default_alpha = mode(lora_ranks.values()), mode(lora_alphas.values())
+            # The names are whole, since the encoder and the LLM both have a q_proj, and LoRA may
+            # adapt only one of them.
+            return LoraConfig(
+                r=default_rank,
+                lora_alpha=default_alpha,
+                target_modules=list(lora_ranks),
+                rank_pattern={name: r for name, r in lora_ranks.items() if r != default_rank},
+                alpha_pattern={name: a for name, a in lora_alphas.items() if a != default_alpha},
+                inference_mode=True,
+            )
+
         for layer, hf_names in self.find_hf_layer_names(model).items():
             lora_a, lora_b = layer.lora_a, list(layer.lora_b)
             group = layer.base.tp_group
@@ -87,21 +103,8 @@ class PeftAdapterConverter:
                 lora_ranks[hf_name] = layer.r
                 lora_alphas[hf_name] = layer.scale * layer.r
         if torch.distributed.get_rank() == 0:
-            default_rank, default_alpha = (
-                next(iter(lora_ranks.values())),
-                next(iter(lora_alphas.values())),
-            )
             path.mkdir(parents=True, exist_ok=True)
-            # The names are whole, since the encoder and the LLM both have a q_proj, and LoRA may
-            # adapt only one of them.
-            LoraConfig(
-                r=default_rank,
-                lora_alpha=default_alpha,
-                target_modules=list(lora_ranks),
-                rank_pattern={name: r for name, r in lora_ranks.items() if r != default_rank},
-                alpha_pattern={name: a for name, a in lora_alphas.items() if a != default_alpha},
-                inference_mode=True,
-            ).save_pretrained(path)
+            build_peft_config().save_pretrained(path)
             save_file(weights, path / SAFETENSORS_WEIGHTS_NAME, metadata={"format": "pt"})
         torch.distributed.barrier()
 
