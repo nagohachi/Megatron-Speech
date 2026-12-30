@@ -62,6 +62,11 @@ def calc_num_word_errors(reference: list[str], hypothesis: list[str]) -> int:
     return distances[-1]
 
 
+def read_utterances(output_dir: Path) -> list[dict[str, str]]:
+    """Read the reference and the hypothesis of each utterance that the script wrote."""
+    return [json.loads(line) for line in open(output_dir / "utterances.jsonl")]
+
+
 def run_reference(
     model: Qwen3ASRForConditionalGeneration, waveforms: dict[str, np.ndarray]
 ) -> dict[str, str]:
@@ -166,21 +171,16 @@ def build_wer_output(
     return output_dir
 
 
-@pytest.fixture(name="utterances", scope="module")
-def read_utterances(output_dir: Path) -> list[dict[str, str]]:
-    """Read the reference and the hypothesis of each utterance that the script wrote."""
-    return [json.loads(line) for line in open(output_dir / "utterances.jsonl")]
-
-
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-def test_hypotheses_match_hf(
-    utterances: list[dict[str, str]], hf_transcripts: dict[str, str]
-) -> None:
+def test_hypotheses_match_hf(output_dir: Path, hf_transcripts: dict[str, str]) -> None:
     """Check that batched utterances are transcribed as Hugging Face transcribes them alone."""
     # Each waveform has another transcript, so a hypothesis given to another utterance is found.
     assert len(set(hf_transcripts.values())) == len(hf_transcripts)
-    assert {utterance["id"]: utterance["hypothesis"] for utterance in utterances} == hf_transcripts
+    hypotheses = {
+        utterance["id"]: utterance["hypothesis"] for utterance in read_utterances(output_dir)
+    }
+    assert hypotheses == hf_transcripts
 
 
 @pytest.mark.gpu
@@ -202,9 +202,9 @@ def test_adapter_matches_merged_weights(
     output_dir = tmp_path / "output"
     paths = [str(path) for path in (model_dir, shar_dir, output_dir)]
     main(["librispeech", *paths, "--adapter", str(adapter_dir)])
-    with open(output_dir / "utterances.jsonl") as utterances_file:
-        utterances = [json.loads(line) for line in utterances_file]
-    hypotheses = {utterance["id"]: utterance["hypothesis"] for utterance in utterances}
+    hypotheses = {
+        utterance["id"]: utterance["hypothesis"] for utterance in read_utterances(output_dir)
+    }
     assert hypotheses == merged_transcripts
 
 
@@ -243,8 +243,9 @@ def test_adapter_keeps_bf16(
 
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-def test_wer_matches_edit_distance(output_dir: Path, utterances: list[dict[str, str]]) -> None:
+def test_wer_matches_edit_distance(output_dir: Path) -> None:
     """Check that the WER is the word edits of all utterances divided by the reference words."""
+    utterances = read_utterances(output_dir)
     references = [utterance["normalized_reference"].split() for utterance in utterances]
     hypotheses = [utterance["normalized_hypothesis"].split() for utterance in utterances]
     num_errors = sum(map(calc_num_word_errors, references, hypotheses))
