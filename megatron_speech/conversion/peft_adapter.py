@@ -1,0 +1,160 @@
+import math
+from pathlib import Path
+
+import torch
+from megatron.bridge.models.conversion.mapping_registry import MegatronMappingRegistry
+from megatron.bridge.models.conversion.param_mapping import MegatronParamMapping
+from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_region
+from peft import LoraConfig
+from peft.utils import SAFETENSORS_WEIGHTS_NAME
+from peft.utils.other import get_pattern_key
+from safetensors.torch import load_file, save_file
+
+from megatron_speech.peft.lora import LoRALinear
+
+# PEFT puts this in front of the name of each adapted layer in adapter_model.safetensors.
+WEIGHT_NAME_PREFIX = "base_model.model."
+
+
+class PeftAdapterConverter:
+    """Converter of the LoRA of a trained model to and from an adapter of Hugging Face PEFT.
+
+    The adapter is the directory that ``PeftModel.from_pretrained`` reads: the settings in
+    ``adapter_config.json`` and A and B of each projection in ``adapter_model.safetensors``. The
+    weights of the base model are not in it.
+    """
+
+    def __init__(self, mappings: list[MegatronParamMapping]) -> None:
+        """Keep the table that relates the parameters of the model without LoRA to HF weights."""
+        self.registry = MegatronMappingRegistry(*mappings)
+
+    def find_hf_layer_names(self, model: torch.nn.Module) -> dict[LoRALinear, list[str]]:
+        """Find the Hugging Face layers that each LoRA layer of ``model`` stands for.
+
+        Returns
+        -------
+        dict[LoRALinear, list[str]]
+            Names of the Hugging Face linear layers, in the order of the projections of the LoRA
+            layer: q, k and v for ``linear_qkv``.
+
+        Raises
+        ------
+        ValueError
+            When ``model`` has no LoRA layer, or has one that is not in the table.
+        """
+        hf_layer_names = {}
+        for name, layer in model.named_modules():
+            if not isinstance(layer, LoRALinear):
+                continue
+            mapping = self.registry.megatron_to_hf_lookup(f"{name}.weight")
+            if mapping is None:
+                raise ValueError(f"the mappings have no Hugging Face weight for {name}.weight")
+            # QKVMapping (q, k, v) and GatedMLPMapping (gate, up) hold several HF names.
+            hf_param = mapping.hf_param
+            weight_names = hf_param.values() if isinstance(hf_param, dict) else [hf_param]
+            hf_layer_names[layer] = [name.removesuffix(".weight") for name in weight_names]
+        if not hf_layer_names:
+            raise ValueError("the model has no LoRA layer; apply_lora adds them")
+        return hf_layer_names
+
+    @torch.no_grad()
+    def save_adapter(self, model: torch.nn.Module, path: Path) -> None:
+        """Write the LoRA of ``model`` in the directory ``path`` as an adapter of PEFT.
+
+        Every rank calls this, since gathering A and B over the tensor parallel ranks is
+        collective; rank 0 writes the files, and every rank returns once they are written.
+        """
+        weights, lora_ranks, lora_alphas = {}, {}, {}
+        for layer, hf_names in self.find_hf_layer_names(model).items():
+            lora_a, lora_b = layer.lora_a, list(layer.lora_b)
+            group = layer.base.tp_group
+            if layer.parallel_mode == "row":
+                lora_a = gather_from_tensor_model_parallel_region(lora_a, group=group)
+            else:
+                # The function gathers the last dimension; B is split along its first.
+                lora_b = [
+                    gather_from_tensor_model_parallel_region(split_b.T, group=group).T
+                    for split_b in lora_b
+                ]
+            for hf_name, projection_a, projection_b in zip(
+                hf_names, lora_a.split(layer.r), lora_b, strict=True
+            ):
+                prefix = f"{WEIGHT_NAME_PREFIX}{hf_name}"
+                weights[f"{prefix}.lora_A.weight"] = projection_a.contiguous().cpu()
+                weights[f"{prefix}.lora_B.weight"] = projection_b.contiguous().cpu()
+                lora_ranks[hf_name] = layer.r
+                lora_alphas[hf_name] = layer.scale * layer.r
+        if torch.distributed.get_rank() == 0:
+            default_rank, default_alpha = (
+                next(iter(lora_ranks.values())),
+                next(iter(lora_alphas.values())),
+            )
+            path.mkdir(parents=True, exist_ok=True)
+            # The names are whole, since the encoder and the LLM both have a q_proj, and LoRA may
+            # adapt only one of them.
+            LoraConfig(
+                r=default_rank,
+                lora_alpha=default_alpha,
+                target_modules=list(lora_ranks),
+                rank_pattern={name: r for name, r in lora_ranks.items() if r != default_rank},
+                alpha_pattern={name: a for name, a in lora_alphas.items() if a != default_alpha},
+                inference_mode=True,
+            ).save_pretrained(path)
+            save_file(weights, path / SAFETENSORS_WEIGHTS_NAME, metadata={"format": "pt"})
+        torch.distributed.barrier()
+
+    @torch.no_grad()
+    def load_adapter(self, model: torch.nn.Module, path: Path) -> None:
+        """Copy the adapter of PEFT in the directory ``path`` into the LoRA layers of ``model``.
+
+        Raises
+        ------
+        ValueError
+            When the adapter and the LoRA layers do not cover the same layers with the same rank
+            and scale. ``model`` is then left unchanged.
+        """
+        peft_config = LoraConfig.from_pretrained(path)
+        weights = load_file(path / SAFETENSORS_WEIGHTS_NAME)
+        hf_layer_names = self.find_hf_layer_names(model)
+
+        def check_adapter() -> None:
+            """Compare the layers, the ranks and the scales of the adapter with the model's."""
+            if peft_config.use_rslora:
+                raise ValueError("use_rslora=True is not supported: the scale is lora_alpha / r")
+            expected_names = {
+                f"{WEIGHT_NAME_PREFIX}{hf_name}.{suffix}.weight"
+                for hf_names in hf_layer_names.values()
+                for hf_name in hf_names
+                for suffix in ("lora_A", "lora_B")
+            }
+            different_names = sorted(expected_names ^ weights.keys())
+            if different_names:
+                raise ValueError(
+                    f"{len(different_names)} weights are only in the adapter {path} or only in "
+                    f"the model, such as {different_names[0]}"
+                )
+            for layer, hf_names in hf_layer_names.items():
+                for hf_name in hf_names:
+                    r = len(weights[f"{WEIGHT_NAME_PREFIX}{hf_name}.lora_A.weight"])
+                    alpha_key = get_pattern_key(peft_config.alpha_pattern, hf_name)
+                    alpha = peft_config.alpha_pattern.get(alpha_key, peft_config.lora_alpha)
+                    if r != layer.r or not math.isclose(alpha / r, layer.scale):
+                        raise ValueError(
+                            f"{hf_name} has r={r} and lora_alpha={alpha} in the adapter {path}, "
+                            f"but r={layer.r} and lora_alpha={layer.scale * layer.r} in the model"
+                        )
+
+        check_adapter()
+        for layer, hf_names in hf_layer_names.items():
+            prefixes = [f"{WEIGHT_NAME_PREFIX}{hf_name}" for hf_name in hf_names]
+            lora_a = torch.cat([weights[f"{prefix}.lora_A.weight"] for prefix in prefixes])
+            lora_b = [weights[f"{prefix}.lora_B.weight"] for prefix in prefixes]
+            tp_size = layer.base.tp_size
+            tp_rank = torch.distributed.get_rank(layer.base.tp_group)
+            if layer.parallel_mode == "row":
+                lora_a = lora_a.chunk(tp_size, dim=1)[tp_rank]
+            else:
+                lora_b = [full_b.chunk(tp_size)[tp_rank] for full_b in lora_b]
+            layer.lora_a.copy_(lora_a)
+            for param, projection_b in zip(layer.lora_b, lora_b, strict=True):
+                param.copy_(projection_b)

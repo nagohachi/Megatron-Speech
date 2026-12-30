@@ -16,10 +16,11 @@ dependencies = [
     "einops",
     "jiwer",
     "whisper-normalizer",
+    "peft",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "peft", "datasets", "ruff==0.17.5"]
+dev = ["pytest", "datasets", "ruff==0.17.5"]
 logging = ["wandb", "tensorboard"]
 
 [tool.uv]
