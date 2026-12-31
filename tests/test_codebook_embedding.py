@@ -131,3 +131,12 @@ def test_rejects_codebook_without_codes(tensor_parallel_size: int) -> None:
             CodebookEmbeddingConfig(num_codes=0),
             build_llm_config(torch.float32, tensor_parallel_size),
         )
+
+
+def test_rejects_process_group_of_another_size(tensor_parallel_size: int) -> None:
+    """Check that a TP group of another size than the LLM's TP size raises ValueError."""
+    llm_config = build_llm_config(torch.float32, tensor_parallel_size + 1)
+    with pytest.raises(ValueError, match=r"llm_config\.tensor_model_parallel_size"):
+        CodebookEmbedding(
+            EMBEDDING_CONFIG, llm_config, ProcessGroupCollection.use_mpu_process_groups()
+        )
