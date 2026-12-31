@@ -137,9 +137,8 @@ class TextStreamBuilder:
         for token_group, (start_frame, next_start_frame) in zip(
             ordered_timed_tokens, start_frame_pairs, strict=True
         ):
-            # The frames of the tokens stop at the end frame, or after the last token.
             if self.fill_first_padding_frame:
-                # A generator, which finds the frame of a token after the token before is placed.
+                # Lazy, since the frame of a token depends on the tokens placed before it.
                 frames = (
                     frame
                     for frame in range(start_frame, num_frames)
@@ -149,6 +148,7 @@ class TextStreamBuilder:
                 frames = range(max(start_frame, next_frame), num_frames)
             else:
                 frames = range(start_frame, min(next_start_frame, num_frames))
+            # Stops at the end of the frames, or after the last token.
             for frame, token_id in zip(frames, token_group.token_ids, strict=False):
                 if frame > 0 and stream[frame - 1] == self.padding_id:
                     stream[frame - 1] = self.end_of_padding_id
