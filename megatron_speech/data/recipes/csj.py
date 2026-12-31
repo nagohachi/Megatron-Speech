@@ -53,6 +53,9 @@ EVAL_TALKS = {
 }
 EXCLUDED_TALKS = ["D01M0019", "D02M0028", "D03M0017", "D04M0056", "R00M0187", "S05M0613"]
 NUM_DEV_UTTERANCES = 4000
+# The limits in milliseconds with which ESPnet's recipe joins inter-pausal units into utterances.
+MAX_PAUSE_MS = 500
+MAX_JOINED_MS = 10000
 
 # Columns of an SDB file. The time is that of the inter-pausal unit, after its number.
 TIME_COLUMN = 3
@@ -118,8 +121,8 @@ def _build_talk_cuts(sdb_path: Path) -> list[Cut]:
         if utterances:
             last_word = utterances[-1][-1]
             if word.unit_id == last_word.unit_id or (
-                word.unit_start - last_word.unit_end <= 500
-                and last_word.unit_end - utterances[-1][0].unit_start <= 10000
+                word.unit_start - last_word.unit_end <= MAX_PAUSE_MS
+                and last_word.unit_end - utterances[-1][0].unit_start <= MAX_JOINED_MS
             ):
                 utterances[-1].append(word)
                 continue
