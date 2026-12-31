@@ -44,3 +44,22 @@ def get_sequence_parallel(request: pytest.FixtureRequest, tensor_parallel_size: 
     if request.param and tensor_parallel_size == 1:
         pytest.skip("sequence parallelism needs more than one TP rank")
     return request.param
+
+
+@pytest.fixture(name="data_parallel_size", scope="module", params=["data", "tensor"])
+def init_process_groups(request: pytest.FixtureRequest, tensor_parallel_size: int) -> Iterator[int]:
+    """Rebuild Megatron's process groups with all processes over DP or all over TP.
+
+    The parameter names the parallelism. The groups with TP over all processes come back after
+    the tests of the module.
+    """
+    if request.param == "tensor" and tensor_parallel_size == 1:
+        pytest.skip("one process runs TP=1 and DP=1, as the data parallel tests do")
+    parallel_state.destroy_model_parallel()
+    parallel_state.initialize_model_parallel(
+        tensor_model_parallel_size=tensor_parallel_size if request.param == "tensor" else 1
+    )
+    yield parallel_state.get_data_parallel_world_size()
+    parallel_state.destroy_model_parallel()
+    parallel_state.initialize_model_parallel(tensor_model_parallel_size=tensor_parallel_size)
+    model_parallel_cuda_manual_seed(1234)

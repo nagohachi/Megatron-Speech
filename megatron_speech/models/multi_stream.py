@@ -145,7 +145,7 @@ class MultiStreamMimoModel(MimoModel):
         modality_inputs: dict[str, dict[str, dict[str, torch.Tensor]]],
         modality_token_indices: dict[str, torch.Tensor],
         audio_decoder_token_indices: torch.Tensor,
-        audio_decoder_inputs: dict[str, torch.Tensor],
+        audio_decoder_inputs: dict[str, torch.Tensor | dict[str, torch.Tensor]],
         cu_seqlens: torch.Tensor | None = None,
         cu_seqlens_padded: torch.Tensor | None = None,
         max_seqlen: torch.Tensor | None = None,

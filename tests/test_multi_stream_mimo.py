@@ -6,11 +6,7 @@ import pytest
 import torch
 from megatron.core import parallel_state
 from megatron.core.models.gpt import GPTModel
-from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_with_transformer_engine_spec
-from megatron.core.models.mimo.config.base_configs import MimoModelConfig
-from megatron.core.models.mimo.submodules.audio import AudioModalitySubmodules
 from megatron.core.packed_seq_params import PackedSeqParams
-from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel import (
     gather_from_sequence_parallel_region,
     gather_from_tensor_model_parallel_region,
@@ -20,10 +16,17 @@ from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer import TransformerConfig
 from megatron.core.transformer.spec_utils import ModuleSpec
 
-from megatron_speech.components.projectors.mlp import MLPProjector, MLPProjectorConfig
 from megatron_speech.models.language_model import MultiStreamLanguageModel
 from megatron_speech.models.multi_stream import MultiStreamLosses, MultiStreamMimoModel
 from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
+from tests.small_multi_stream_config import (
+    ENCODER_NAME,
+    HIDDEN_SIZE,
+    STREAM_INPUT_SIZE,
+    VOCAB_SIZE,
+    build_small_llm_config,
+    build_small_mimo_config,
+)
 
 pytestmark = [
     pytest.mark.gpu,
@@ -33,11 +36,7 @@ pytestmark = [
 ]
 logger = logging.getLogger(__name__)
 
-VOCAB_SIZE = 128
-HIDDEN_SIZE = 64
-STREAM_INPUT_SIZE = 16
 NUM_AUDIO_FEATURES = 8
-ENCODER_NAME = "encoder"
 NUM_POSITIONS = 16
 # The sbhd batch holds two rows of 8 positions. The thd batch packs sequences of 9 and 7
 # positions into one row.
@@ -109,58 +108,8 @@ class Batch:
 def build_transformer_config(
     dtype: torch.dtype, sequence_parallel: bool, tensor_parallel_size: int
 ) -> TransformerConfig:
-    """Build the config of a two-layer LLM without dropout."""
-    return TransformerConfig(
-        num_layers=2,
-        hidden_size=HIDDEN_SIZE,
-        num_attention_heads=4,
-        tensor_model_parallel_size=tensor_parallel_size,
-        sequence_parallel=sequence_parallel,
-        bf16=dtype == torch.bfloat16,
-        params_dtype=dtype,
-        hidden_dropout=0.0,
-        attention_dropout=0.0,
-    )
-
-
-def build_mimo_config(
-    transformer_config: TransformerConfig, language_model_class: type[GPTModel], kv_format: str
-) -> MimoModelConfig:
-    """Build the config of an LLM with rotary positions and a one-layer projector per stream."""
-    pg_collection = ProcessGroupCollection.use_mpu_process_groups()
-    stream_spec = ModuleSpec(
-        module=AudioModalitySubmodules,
-        submodules={
-            "encoders": {
-                ENCODER_NAME: ModuleSpec(
-                    module=MLPProjector,
-                    params={
-                        "projector_config": MLPProjectorConfig(
-                            input_size=STREAM_INPUT_SIZE, output_size=HIDDEN_SIZE, num_layers=1
-                        ),
-                        "llm_config": transformer_config,
-                        "pg_collection": pg_collection,
-                    },
-                )
-            }
-        },
-    )
-    return MimoModelConfig(
-        language_model_spec=ModuleSpec(
-            module=language_model_class,
-            params={
-                "config": transformer_config,
-                "transformer_layer_spec": get_gpt_layer_with_transformer_engine_spec(),
-                "vocab_size": VOCAB_SIZE,
-                "max_sequence_length": 64,
-                "position_embedding_type": "rope",
-                "scatter_embedding_sequence_parallel": False,
-                "pg_collection": pg_collection,
-            },
-        ),
-        modality_submodules_spec=dict.fromkeys(STREAM_NAMES, stream_spec),
-        kv_format=kv_format,
-    )
+    """Build the config of the small LLM in ``dtype``."""
+    return build_small_llm_config(dtype, tensor_parallel_size, sequence_parallel)
 
 
 @pytest.fixture(name="audio_decoder_spec")
@@ -177,7 +126,9 @@ def build_model(
     torch.manual_seed(0)
     model_parallel_cuda_manual_seed(0)
     return MultiStreamMimoModel(
-        build_mimo_config(transformer_config, MultiStreamLanguageModel, kv_format),
+        build_small_mimo_config(
+            transformer_config, MultiStreamLanguageModel, kv_format, STREAM_NAMES
+        ),
         audio_decoder_spec,
         TEXT_LOSS_WEIGHT,
         AUDIO_LOSS_WEIGHT,
@@ -512,7 +463,7 @@ def test_rejects_language_model_of_another_class(
     """Check that an LLM other than ``MultiStreamLanguageModel`` raises ValueError."""
     with pytest.raises(ValueError, match="must be MultiStreamLanguageModel"):
         MultiStreamMimoModel(
-            build_mimo_config(transformer_config, GPTModel, kv_format),
+            build_small_mimo_config(transformer_config, GPTModel, kv_format, STREAM_NAMES),
             audio_decoder_spec,
             TEXT_LOSS_WEIGHT,
             AUDIO_LOSS_WEIGHT,
@@ -526,7 +477,9 @@ def test_rejects_context_parallelism(
     context_parallel_config = replace(transformer_config, context_parallel_size=2)
     with pytest.raises(ValueError, match="context_parallel_size=2"):
         MultiStreamMimoModel(
-            build_mimo_config(context_parallel_config, MultiStreamLanguageModel, kv_format),
+            build_small_mimo_config(
+                context_parallel_config, MultiStreamLanguageModel, kv_format, STREAM_NAMES
+            ),
             audio_decoder_spec,
             TEXT_LOSS_WEIGHT,
             AUDIO_LOSS_WEIGHT,
