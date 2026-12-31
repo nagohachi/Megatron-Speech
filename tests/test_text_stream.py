@@ -9,9 +9,12 @@ from megatron_speech.data.text_stream import TextStreamBuilder, TimedTokens
 FRAMES_PER_SECOND = 12.5
 PAD = 3
 EPAD = 0
-# Runs a test with each value of keep_and_shift, which tells what happens to the tokens left
-# at the start frame of the next part.
-WITH_KEEP_AND_SHIFT = pytest.mark.parametrize("keep_and_shift", [False, True])
+# Settings of the fixture ``builder`` that give the text of Kyutai's moshi-finetune, of J-Moshi,
+# and of each of them in turn.
+SETTING_NAMES = ("keep_and_shift", "divide_by_frame_duration")
+WITH_KYUTAI_SETTINGS = pytest.mark.parametrize(SETTING_NAMES, [(False, False)])
+WITH_JMOSHI_SETTINGS = pytest.mark.parametrize(SETTING_NAMES, [(True, True)])
+WITH_BOTH_SETTINGS = pytest.mark.parametrize(SETTING_NAMES, [(False, False), (True, True)])
 
 
 def calc_start_time(frame: int) -> float:
@@ -90,18 +93,20 @@ def build_text_as_jmoshi(timed_tokens: list[TimedTokens], num_frames: int) -> li
 
 
 @pytest.fixture(name="builder")
-def build_text_stream_builder(keep_and_shift: bool) -> TextStreamBuilder:
-    """Build a builder with Moshi's frame rate and tokens and the given ``keep_and_shift``."""
+def build_text_stream_builder(
+    keep_and_shift: bool, divide_by_frame_duration: bool
+) -> TextStreamBuilder:
+    """Build a builder with Moshi's frame rate and tokens and the settings of the test."""
     return TextStreamBuilder(
         frames_per_second=FRAMES_PER_SECOND,
         padding_id=PAD,
         end_of_padding_id=EPAD,
         keep_and_shift=keep_and_shift,
-        divide_by_frame_duration=False,
+        divide_by_frame_duration=divide_by_frame_duration,
     )
 
 
-@WITH_KEEP_AND_SHIFT
+@WITH_BOTH_SETTINGS
 def test_places_tokens_from_start_frames(builder: TextStreamBuilder) -> None:
     """Check that tokens start at their frames, with EPAD only right after padding.
 
@@ -112,7 +117,7 @@ def test_places_tokens_from_start_frames(builder: TextStreamBuilder) -> None:
     assert stream.tolist() == [10, 11, PAD, EPAD, 12, 13, 14, PAD, PAD]
 
 
-@pytest.mark.parametrize("keep_and_shift", [False])
+@WITH_KYUTAI_SETTINGS
 def test_drops_leftover_tokens(builder: TextStreamBuilder) -> None:
     """Check that the tokens not placed by the next start frame are dropped.
 
@@ -123,14 +128,14 @@ def test_drops_leftover_tokens(builder: TextStreamBuilder) -> None:
     assert stream.tolist() == [EPAD, 10, 13, 14, EPAD, 16, PAD]
 
 
-@pytest.mark.parametrize("keep_and_shift", [True])
+@WITH_JMOSHI_SETTINGS
 def test_shifts_leftover_tokens(builder: TextStreamBuilder) -> None:
     """Check that the tokens not placed by the next start frame come before the next tokens."""
     stream = builder.build(OVERLAPPING_TOKENS, num_frames=9)
     assert stream.tolist() == [EPAD, 10, 11, 12, 13, 14, 15, 16, PAD]
 
 
-@pytest.mark.parametrize("keep_and_shift", [True])
+@WITH_JMOSHI_SETTINGS
 def test_drops_tokens_shifted_past_last_frame(builder: TextStreamBuilder) -> None:
     """Check that the tokens shifted past the last frame are dropped."""
     stream = builder.build(OVERLAPPING_TOKENS, num_frames=7)
@@ -138,10 +143,10 @@ def test_drops_tokens_shifted_past_last_frame(builder: TextStreamBuilder) -> Non
 
 
 @pytest.mark.parametrize(
-    ("keep_and_shift", "expected_stream"),
+    (*SETTING_NAMES, "expected_stream"),
     [
-        (False, [EPAD, 10, 12, PAD, EPAD, 13]),
-        (True, [EPAD, 10, 11, 12, EPAD, 13]),
+        (False, False, [EPAD, 10, 12, PAD, EPAD, 13]),
+        (True, False, [EPAD, 10, 11, 12, EPAD, 13]),
     ],
 )
 def test_matches_docstring_example(builder: TextStreamBuilder, expected_stream: list[int]) -> None:
@@ -149,52 +154,41 @@ def test_matches_docstring_example(builder: TextStreamBuilder, expected_stream: 
     assert builder.build(DOCSTRING_EXAMPLE_TOKENS, num_frames=6).tolist() == expected_stream
 
 
+@WITH_KYUTAI_SETTINGS
 @pytest.mark.parametrize("num_frames", [40, 80])
-def test_builds_text_as_kyutai(num_frames: int) -> None:
+def test_builds_text_as_kyutai(builder: TextStreamBuilder, num_frames: int) -> None:
     """Check that the text is Kyutai's for words that start at the start of a frame.
 
     With 40 frames, the last words start after the last frame.
     """
-    builder = TextStreamBuilder(
-        FRAMES_PER_SECOND, PAD, EPAD, keep_and_shift=False, divide_by_frame_duration=False
-    )
     expected_text = build_text_as_kyutai(FRAME_BOUNDARY_TOKENS, num_frames)
     assert builder.build(FRAME_BOUNDARY_TOKENS, num_frames).tolist() == expected_text
 
 
+@WITH_JMOSHI_SETTINGS
 @pytest.mark.parametrize("num_frames", [40, 80])
-def test_builds_text_as_jmoshi(num_frames: int) -> None:
+def test_builds_text_as_jmoshi(builder: TextStreamBuilder, num_frames: int) -> None:
     """Check that the text is J-Moshi's for words that start at the start of a frame.
 
     With 40 frames, the last words start after the last frame.
     """
-    builder = TextStreamBuilder(
-        FRAMES_PER_SECOND, PAD, EPAD, keep_and_shift=True, divide_by_frame_duration=True
-    )
     expected_text = build_text_as_jmoshi(FRAME_BOUNDARY_TOKENS, num_frames)
     assert builder.build(FRAME_BOUNDARY_TOKENS, num_frames).tolist() == expected_text
 
 
 @pytest.mark.parametrize(
-    ("divide_by_frame_duration", "expected_stream"),
-    [(False, [PAD, PAD, EPAD, 10, PAD]), (True, [PAD, EPAD, 10, PAD, PAD])],
+    (*SETTING_NAMES, "expected_stream"),
+    [(False, False, [PAD, PAD, EPAD, 10, PAD]), (False, True, [PAD, EPAD, 10, PAD, PAD])],
 )
 def test_places_word_at_frame_boundary(
-    divide_by_frame_duration: bool, expected_stream: list[int]
+    builder: TextStreamBuilder, expected_stream: list[int]
 ) -> None:
     """Check the example of the docstring: a word at 0.24 s, the start of frame 3."""
-    builder = TextStreamBuilder(
-        FRAMES_PER_SECOND,
-        PAD,
-        EPAD,
-        keep_and_shift=False,
-        divide_by_frame_duration=divide_by_frame_duration,
-    )
     stream = builder.build([TimedTokens(token_ids=[10], start_time=0.24)], num_frames=5)
     assert stream.tolist() == expected_stream
 
 
-@WITH_KEEP_AND_SHIFT
+@WITH_BOTH_SETTINGS
 def test_drops_tokens_after_last_frame(builder: TextStreamBuilder) -> None:
     """Check that the tokens past the end of the frames are dropped.
 
@@ -208,47 +202,47 @@ def test_drops_tokens_after_last_frame(builder: TextStreamBuilder) -> None:
     assert stream.tolist() == [PAD, PAD, EPAD, 10, 11]
 
 
-@pytest.mark.parametrize("keep_and_shift", [False])
+@WITH_KYUTAI_SETTINGS
 def test_word_without_tokens_drops_leftover_tokens(builder: TextStreamBuilder) -> None:
     """Check that a word without tokens still drops the leftover tokens of the word before."""
     stream = builder.build(TOKENS_BEFORE_EMPTY_WORD, num_frames=5)
     assert stream.tolist() == [EPAD, 10, PAD, PAD, PAD]
 
 
-@pytest.mark.parametrize("keep_and_shift", [True])
+@WITH_JMOSHI_SETTINGS
 def test_word_without_tokens_keeps_leftover_tokens(builder: TextStreamBuilder) -> None:
     """Check that a word without tokens leaves the tokens of the word before in place."""
     stream = builder.build(TOKENS_BEFORE_EMPTY_WORD, num_frames=5)
     assert stream.tolist() == [EPAD, 10, 11, 12, PAD]
 
 
-@WITH_KEEP_AND_SHIFT
+@WITH_BOTH_SETTINGS
 def test_pads_frames_without_tokens(builder: TextStreamBuilder) -> None:
     """Check that audio without text gets PAD on every frame."""
     assert builder.build([], num_frames=4).tolist() == [PAD] * 4
 
 
-@WITH_KEEP_AND_SHIFT
+@WITH_BOTH_SETTINGS
 def test_builds_no_frames_for_zero_frames(builder: TextStreamBuilder) -> None:
     """Check that ``num_frames=0`` gives an empty stream."""
     assert builder.build(SEPARATE_TOKENS, num_frames=0).tolist() == []
 
 
-@WITH_KEEP_AND_SHIFT
+@WITH_BOTH_SETTINGS
 @pytest.mark.parametrize("num_frames", [0, 4])
 def test_returns_int64_token_ids(builder: TextStreamBuilder, num_frames: int) -> None:
     """Check that the stream is int64, as token ids are, also when it is empty."""
     assert builder.build(SEPARATE_TOKENS, num_frames=num_frames).dtype == torch.int64
 
 
-@WITH_KEEP_AND_SHIFT
+@WITH_BOTH_SETTINGS
 def test_orders_tokens_by_start_time(builder: TextStreamBuilder) -> None:
     """Check that the tokens are placed in the order of their start times, not of the list."""
     stream = builder.build(SEPARATE_TOKENS[::-1], num_frames=9)
     assert stream.tolist() == [10, 11, PAD, EPAD, 12, 13, 14, PAD, PAD]
 
 
-@WITH_KEEP_AND_SHIFT
+@WITH_BOTH_SETTINGS
 def test_rejects_start_before_audio(builder: TextStreamBuilder) -> None:
     """Check that tokens that start before the audio raise ValueError."""
     with pytest.raises(ValueError, match="before the audio"):
