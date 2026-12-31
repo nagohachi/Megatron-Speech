@@ -18,10 +18,11 @@ class TextTokenizer(Protocol):
 
 
 class TranscriptTokenizer(ABC):
-    """Base class of the tokenizers of the words that a speaker says in a recording.
+    """Tokenizer that gives ``RecordingStreamsReader`` the timed text tokens of a speaker.
 
-    ``RecordingStreamsReader`` makes the text that Moshi and similar models read from their
-    output.
+    The reader places each token on an audio frame by its start time, which makes the text stream
+    of Moshi and similar models. Each subclass turns the words of the speaker into tokens in its
+    own way.
     """
 
     @abstractmethod
