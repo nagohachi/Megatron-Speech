@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from typing import Protocol
 
 import torch
 from lhotse.cut import Cut
@@ -8,14 +7,7 @@ from megatron_speech.data.aligned_streams import AlignedStreams, FrameStream
 from megatron_speech.data.codec_shar import read_codec_streams
 from megatron_speech.data.multi_stream import TEXT_STREAM_NAME
 from megatron_speech.data.text_stream import TextStreamBuilder, TimedTokens
-
-
-class TextTokenizer(Protocol):
-    """Tokenizer of the words of a transcript, such as ``SentencePieceProcessor``."""
-
-    def encode(self, text: str) -> list[int]:
-        """Return the token ids of ``text``, without the tokens that start or end a sequence."""
-        ...
+from megatron_speech.data.transcript_tokenizers import TranscriptTokenizer
 
 
 @dataclass
@@ -25,8 +17,7 @@ class RecordingStreamsReader:
     ``read`` takes a cut of the shards of ``megatron_speech.data.codec_shar`` and returns one
     audio stream for each channel and the text stream ``text`` of the speaker of one channel,
     the model's speaker. The words of the text are the word alignment of the supervisions of
-    that channel (``supervision.alignment["word"]``). Each word is tokenized alone, without
-    the spaces around it, as Kyutai's moshi-finetune does.
+    that channel (``supervision.alignment["word"]``).
 
     - ``channel_stream_names``: name of the audio stream of each channel, in the order of the
       channels, such as ``["model_audio", "user_audio"]``.
@@ -36,7 +27,7 @@ class RecordingStreamsReader:
       latents.
     - ``text_channel``: channel whose words make the text.
     - ``text_stream_builder``: rule that places the tokens of the words on the frames.
-    - ``tokenizer``: tokenizer of the words.
+    - ``transcript_tokenizer``: rule that turns the words into tokens with start times.
     - ``drop_words_without_duration``: with True, the words that do not end after they start
       are left out of the text, as in Kyutai's moshi-finetune. With False, they are placed as
       the other words, as in J-Moshi.
@@ -46,7 +37,7 @@ class RecordingStreamsReader:
     split_codebooks: bool
     text_channel: int
     text_stream_builder: TextStreamBuilder
-    tokenizer: TextTokenizer
+    transcript_tokenizer: TranscriptTokenizer
     drop_words_without_duration: bool
 
     def __post_init__(self) -> None:
@@ -117,7 +108,7 @@ class RecordingStreamsReader:
             }
         else:
             audio_streams = channel_streams.streams
-        timed_tokens = []
+        words = []
         for supervision in cut.supervisions:
             if supervision.channel != self.text_channel:
                 continue
@@ -125,15 +116,17 @@ class RecordingStreamsReader:
                 raise ValueError(
                     f"supervision {supervision.id} of cut {cut.id} has no word alignment"
                 )
-            # The words that start after the last frame are dropped by text_stream_builder.
-            timed_tokens += [
-                TimedTokens(
-                    self.tokenizer.encode(word.symbol.strip()), word.start - text_start_time
-                )
+            words += [
+                word
                 for word in supervision.alignment["word"]
                 if word.start >= text_start_time
                 and (word.duration > 0 or not self.drop_words_without_duration)
             ]
+        # The tokens that start after the last frame are dropped by text_stream_builder.
+        timed_tokens = [
+            TimedTokens(token_group.token_ids, token_group.start_time - text_start_time)
+            for token_group in self.transcript_tokenizer.tokenize(words)
+        ]
         all_frames_mask = torch.ones(channel_streams.num_frames, dtype=torch.bool)
         text_stream = FrameStream(
             self.text_stream_builder.build(timed_tokens, channel_streams.num_frames),
