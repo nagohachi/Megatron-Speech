@@ -19,17 +19,17 @@ logger = logging.getLogger(__name__)
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Transcribe the utterances of a Shar directory with a Qwen3-ASR model and measure the WER.
+    """Transcribe the utterances of a Shar directory with a Qwen3-ASR model and measure its errors.
 
-    ``wer.json`` (the WER and the counts behind it) and ``utterances.jsonl`` (the reference and
-    the hypothesis of each utterance) are written to ``output_dir``.
+    ``wer.json`` (the WER, the CER and the counts behind them) and ``utterances.jsonl`` (the
+    reference and the hypothesis of each utterance) are written to ``output_dir``.
     """
 
     def parse_args() -> argparse.Namespace:
         """Parse ``argv`` and check the directories before the model is loaded."""
         parser = argparse.ArgumentParser(
-            description="Measure the word error rate of a Qwen3-ASR model in the Hugging Face "
-            "format. The dtype and the generation config are those of the checkpoint."
+            description="Measure the word and character error rates of a Qwen3-ASR model in the "
+            "Hugging Face format. The dtype and the generation config are those of the checkpoint."
         )
         parser.add_argument("recipe", choices=sorted(RECIPES), help="name of the corpus recipe")
         parser.add_argument("model", help="Hugging Face model id or checkpoint directory")
@@ -107,17 +107,22 @@ def main(argv: list[str] | None = None) -> None:
         )
 
     def calc_summary() -> dict[str, float]:
-        """Count the word errors of all ``utterances`` and divide them by the reference words."""
-        word_errors = jiwer.process_words(
-            [utterance["normalized_reference"] for utterance in utterances],
-            [utterance["normalized_hypothesis"] for utterance in utterances],
-        )
+        """Count the errors of all ``utterances`` and divide them by the reference lengths."""
+        references = [utterance["normalized_reference"] for utterance in utterances]
+        hypotheses = [utterance["normalized_hypothesis"] for utterance in utterances]
+        word_errors = jiwer.process_words(references, hypotheses)
+        character_errors = jiwer.process_characters(references, hypotheses)
         return {
             "wer": word_errors.wer,
             "num_substitutions": word_errors.substitutions,
             "num_deletions": word_errors.deletions,
             "num_insertions": word_errors.insertions,
             "num_reference_words": sum(len(words) for words in word_errors.references),
+            "cer": character_errors.cer,
+            "num_character_substitutions": character_errors.substitutions,
+            "num_character_deletions": character_errors.deletions,
+            "num_character_insertions": character_errors.insertions,
+            "num_reference_characters": sum(map(len, character_errors.references)),
             "num_utterances": len(utterances),
             "audio_seconds": sum(cut.duration for cut in cuts),
             "transcription_seconds": transcription_seconds,
@@ -155,7 +160,13 @@ def main(argv: list[str] | None = None) -> None:
     model_description = args.model
     if args.adapter is not None:
         model_description += f" with the adapter {args.adapter}"
-    logger.info("WER of %s on %s: %.2f%%", model_description, args.shar_dir, 100 * summary["wer"])
+    logger.info(
+        "%s on %s: WER %.2f%%, CER %.2f%%",
+        model_description,
+        args.shar_dir,
+        100 * summary["wer"],
+        100 * summary["cer"],
+    )
 
 
 if __name__ == "__main__":

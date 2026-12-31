@@ -1,4 +1,5 @@
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -43,20 +44,25 @@ HF_CONFIG = Qwen3ASRConfig(
     tie_word_embeddings=False,
 )
 MAX_NEW_TOKENS = 12
+# A reference without spaces, whose errors only the CER counts one by one.
+JAPANESE_TRANSCRIPT = "音声認識の例"
 
 
-def calc_num_word_errors(reference: list[str], hypothesis: list[str]) -> int:
-    """Calculate the smallest number of word edits that turn ``reference`` into ``hypothesis``."""
+def calc_num_errors(reference: Sequence[str], hypothesis: Sequence[str]) -> int:
+    """Calculate the smallest number of edits that turn ``reference`` into ``hypothesis``.
+
+    The edits are of words for lists of words, and of characters for strings.
+    """
     distances = list(range(len(hypothesis) + 1))
-    for num_reference_words, reference_word in enumerate(reference, start=1):
+    for num_reference_units, reference_unit in enumerate(reference, start=1):
         previous_distances = distances
-        distances = [num_reference_words]
-        for index, hypothesis_word in enumerate(hypothesis):
+        distances = [num_reference_units]
+        for index, hypothesis_unit in enumerate(hypothesis):
             distances.append(
                 min(
                     previous_distances[index + 1] + 1,
                     distances[index] + 1,
-                    previous_distances[index] + (reference_word != hypothesis_word),
+                    previous_distances[index] + (reference_unit != hypothesis_unit),
                 )
             )
     return distances[-1]
@@ -118,10 +124,16 @@ def build_shar(
     """Write the waveforms as Shar shards.
 
     The transcripts are those of ``hf_transcripts``, but that of the first waveform is
-    ``TRANSCRIPT``, so that a part of the words are errors.
+    ``TRANSCRIPT`` and that of the second one is ``JAPANESE_TRANSCRIPT``, so that a part of the
+    words and of the characters are errors.
     """
     data_dir = tmp_path_factory.mktemp("data")
-    transcripts = {**hf_transcripts, next(iter(waveforms)): TRANSCRIPT}
+    first_name, second_name, *_ = waveforms
+    transcripts = {
+        **hf_transcripts,
+        first_name: TRANSCRIPT,
+        second_name: JAPANESE_TRANSCRIPT,
+    }
 
     def build_cut(name: str) -> Cut:
         """Build the cut of the waveform of ``name`` with its transcript."""
@@ -244,16 +256,31 @@ def test_adapter_keeps_bf16(
 
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-def test_wer_matches_edit_distance(output_dir: Path) -> None:
-    """Check that the WER is the word edits of all utterances divided by the reference words."""
+@pytest.mark.parametrize("rate_name", ["wer", "cer"])
+def test_error_rate_matches_edit_distance(rate_name: str, output_dir: Path) -> None:
+    """Check that a rate is the edits of all utterances divided by the length of the references."""
     utterances = read_utterances(output_dir)
-    references = [utterance["normalized_reference"].split() for utterance in utterances]
-    hypotheses = [utterance["normalized_hypothesis"].split() for utterance in utterances]
-    num_errors = sum(map(calc_num_word_errors, references, hypotheses))
-    num_reference_words = sum(map(len, references))
-    assert 0 < num_errors < num_reference_words
+    references = [utterance["normalized_reference"] for utterance in utterances]
+    hypotheses = [utterance["normalized_hypothesis"] for utterance in utterances]
+    if rate_name == "wer":
+        references = [reference.split() for reference in references]
+        hypotheses = [hypothesis.split() for hypothesis in hypotheses]
+        length_name = "num_reference_words"
+        error_names = ["num_substitutions", "num_deletions", "num_insertions"]
+    else:
+        length_name = "num_reference_characters"
+        error_names = [
+            "num_character_substitutions",
+            "num_character_deletions",
+            "num_character_insertions",
+        ]
+    num_errors = sum(map(calc_num_errors, references, hypotheses))
+    reference_length = sum(map(len, references))
+    assert 0 < num_errors < reference_length
     summary = json.loads((output_dir / "wer.json").read_text())
-    assert summary["wer"] == num_errors / num_reference_words
+    assert summary[rate_name] == num_errors / reference_length
+    assert summary[length_name] == reference_length
+    assert sum(summary[error_name] for error_name in error_names) == num_errors
 
 
 @pytest.mark.parametrize(
