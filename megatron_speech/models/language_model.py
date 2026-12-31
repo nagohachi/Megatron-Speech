@@ -51,13 +51,29 @@ class TargetLossLanguageModel(GPTModel):
         )
 
     def calc_target_loss(
-        self, hidden_states: torch.Tensor, labels: torch.Tensor, loss_mask: torch.Tensor
+        self,
+        hidden_states: torch.Tensor,
+        labels: torch.Tensor,
+        loss_mask: torch.Tensor,
+        num_output_tokens: int | None = None,
     ) -> torch.Tensor:
         """Calculate the loss ``[batch, sequence]`` at the positions where ``loss_mask`` is not 0.
 
-        ``hidden_states`` is the whole ``[sequence, batch, hidden]`` output of the last layer, as
-        ``gather_last_layer_output`` returns it. The output layer runs only at these positions;
-        the other positions get a loss of 0.
+        The output layer runs only at these positions; the other positions get a loss of 0.
+
+        Parameters
+        ----------
+        hidden_states
+            The whole ``[sequence, batch, hidden]`` output of the last layer, as
+            ``gather_last_layer_output`` returns it.
+        labels
+            Token ids ``[batch, sequence]`` to predict.
+        loss_mask
+            ``[batch, sequence]``, not 0 at the positions to compute the loss at.
+        num_output_tokens
+            Number of tokens, from id 0, that the model predicts; the softmax leaves out the
+            logits of the ids from this number on, such as Moshi's initial text token, which
+            the input embeddings have and the output does not. None keeps every logit.
         """
         # (sequence, batch) indices of the targets, in the layout of hidden_states. Indexing
         # with a boolean mask instead would run nonzero again for each tensor.
@@ -77,6 +93,16 @@ class TargetLossLanguageModel(GPTModel):
             )
         finally:
             self.output_layer.sequence_parallel = sequence_parallel
+        if num_output_tokens is not None:
+            # logits [targets, 1, vocabulary / TP] hold this rank's part of the vocabulary. The
+            # lowest value instead of -inf keeps Megatron's cross entropy free of inf - inf.
+            first_token_id = self.pg_collection.tp.rank() * logits.size(-1)
+            token_ids = torch.arange(
+                first_token_id, first_token_id + logits.size(-1), device=logits.device
+            )
+            logits = logits.masked_fill(
+                token_ids >= num_output_tokens, torch.finfo(logits.dtype).min
+            )
         target_labels = labels.transpose(0, 1)[target_indices].unsqueeze(0)
         # GPTModel passes _scale_logits to its output processor as scale_logits; a caller that
         # runs after forward, such as the model around MultiStreamLanguageModel, has no such
