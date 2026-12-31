@@ -14,7 +14,11 @@ NUM_FRAMES = 20
 NUM_CODEBOOKS = 3
 CHANNEL_STREAM_NAMES = ["model_audio", "user_audio"]
 TEXT_STREAM_BUILDER = TextStreamBuilder(
-    FRAMES_PER_SECOND, padding_id=0, end_of_padding_id=1, keep_and_shift=False
+    FRAMES_PER_SECOND,
+    padding_id=0,
+    end_of_padding_id=1,
+    keep_and_shift=False,
+    divide_by_frame_duration=False,
 )
 # Start of the cut in its recording; the start times of the words count from the recording.
 CUT_START = 1.0
