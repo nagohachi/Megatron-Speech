@@ -76,9 +76,8 @@ def build_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(name="cuts_by_part", scope="module")
 def build_cuts_by_part(corpus_dir: Path) -> dict[str, CutSet]:
     """Build the cuts of eval1 and of the two training parts, with a dev part of 2 utterances."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr("megatron_speech.data.recipes.csj.NUM_DEV_UTTERANCES", 2)
-        return CSJRecipe().build_cuts(corpus_dir, ["eval1", "train_nodev", "train_dev"], 2)
+    recipe = CSJRecipe(num_dev_utterances=2)
+    return recipe.build_cuts(corpus_dir, ["eval1", "train_nodev", "train_dev"], 2)
 
 
 def test_units_are_joined_into_utterances(cuts_by_part: dict[str, CutSet]) -> None:

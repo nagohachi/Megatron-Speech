@@ -52,7 +52,6 @@ EVAL_TALKS = {
     ],
 }
 EXCLUDED_TALKS = ["D01M0019", "D02M0028", "D03M0017", "D04M0056", "R00M0187", "S05M0613"]
-NUM_DEV_UTTERANCES = 4000
 # The limits in milliseconds with which ESPnet's recipe joins inter-pausal units into utterances.
 MAX_PAUSE_MS = 500
 MAX_JOINED_MS = 10000
@@ -166,6 +165,10 @@ def _build_talk_cuts(sdb_path: Path) -> list[Cut]:
 class CSJRecipe(CorpusRecipe):
     """Corpus of Spontaneous Japanese (CSJ), divided and transcribed as in ESPnet's recipe."""
 
+    def __init__(self, num_dev_utterances: int = 4000) -> None:
+        """Set the number of utterances in ``train_dev``; the default is that of ESPnet."""
+        self.num_dev_utterances = num_dev_utterances
+
     def build_cuts(self, corpus_dir: Path, parts: list[str], num_jobs: int) -> dict[str, CutSet]:
         """Build one cut per utterance of each of ``parts`` of CSJ, by part.
 
@@ -175,8 +178,8 @@ class CSJRecipe(CorpusRecipe):
             Directory with the layout of the DVDs, ``dvd*/<talk>/<talk>.sdb`` and ``.wav``.
         parts
             Names of ESPnet's recipe: ``eval1``, ``eval2`` and ``eval3``, ten talks each;
-            ``train_dev``, the first 4000 utterances of the other talks; and ``train_nodev``, the
-            rest of them. The dialogues are in no part.
+            ``train_dev``, the first ``num_dev_utterances`` utterances of the other talks; and
+            ``train_nodev``, the rest of them. The dialogues are in no part.
         num_jobs
             Number of processes that read the talks.
 
@@ -215,8 +218,8 @@ class CSJRecipe(CorpusRecipe):
             training_cuts = build_cuts_of_talks(
                 sorted(talk for talk in sdb_paths.keys() - other_talks if talk[0] != "D")
             )
-            cuts["train_dev"] = training_cuts.subset(first=NUM_DEV_UTTERANCES)
-            cuts["train_nodev"] = CutSet.from_cuts(list(training_cuts)[NUM_DEV_UTTERANCES:])
+            cuts["train_dev"] = training_cuts.subset(first=self.num_dev_utterances)
+            cuts["train_nodev"] = CutSet.from_cuts(list(training_cuts)[self.num_dev_utterances :])
         return {part: cuts[part] for part in parts}
 
     def normalize_transcript(self, transcript: str) -> str:
