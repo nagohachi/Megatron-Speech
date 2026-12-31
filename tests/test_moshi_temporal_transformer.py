@@ -18,7 +18,6 @@ from megatron_speech.training.recipes import build_megatron_argv
 from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
 from tests.tensor_parallel_shard import take_shard
 
-pytestmark = pytest.mark.gpu
 logger = logging.getLogger(__name__)
 
 # A small Moshi with Kyutai's settings; hidden_scale 4.125 is that of moshiko.
@@ -195,6 +194,7 @@ def run_gpt_decoder(gpt_model: GPTModel, hidden_states: torch.Tensor) -> torch.T
     return output.transpose(0, 1)
 
 
+@pytest.mark.gpu
 @WITH_DTYPES
 def test_output_matches_moshi(
     gpt_model: GPTModel,
@@ -212,6 +212,7 @@ def test_output_matches_moshi(
     assert error < TOLERANCES[dtype]
 
 
+@pytest.mark.gpu
 @WITH_DTYPES
 def test_gradients_match_moshi(
     gpt_model: GPTModel,
