@@ -12,13 +12,14 @@ from megatron_speech.components.transformer_config import build_component_transf
 
 @dataclass
 class CodebookEmbeddingConfig:
-    """Settings of ``CodebookEmbedding``, with the name that Kyutai's ``LMModel`` gives them.
+    """Settings of ``CodebookEmbedding``.
 
-    - ``card``: number of codes of the codebook, 2048 for Mimi. The table has ``card + 1`` rows;
-      the last is the embedding of Moshi's initial token, whose id is ``card``.
+    - ``num_codes``: number of codes of the codebook, 2048 for Mimi (Kyutai's ``card``). The
+      table has ``num_codes + 1`` rows; the last is the embedding of Moshi's initial token,
+      whose id is ``num_codes``.
     """
 
-    card: int
+    num_codes: int
 
 
 class CodebookEmbedding(MegatronModule):
@@ -39,8 +40,8 @@ class CodebookEmbedding(MegatronModule):
         pg_collection: ProcessGroupCollection | None = None,
     ) -> None:
         """Build the table with the hidden size, TP size and precision of ``llm_config``."""
-        if embedding_config.card < 1:
-            raise ValueError(f"card must be at least 1, got {embedding_config.card}")
+        if embedding_config.num_codes < 1:
+            raise ValueError(f"num_codes must be at least 1, got {embedding_config.num_codes}")
         tp_size = llm_config.tensor_model_parallel_size
         if pg_collection is not None and pg_collection.tp.size() != tp_size:
             raise ValueError(
@@ -57,7 +58,7 @@ class CodebookEmbedding(MegatronModule):
         )
         super().__init__(config=config)
         self.embedding = VocabParallelEmbedding(
-            math.ceil((embedding_config.card + 1) / tp_size) * tp_size,
+            math.ceil((embedding_config.num_codes + 1) / tp_size) * tp_size,
             llm_config.hidden_size,
             init_method=config.init_method,
             config=config,
@@ -67,7 +68,7 @@ class CodebookEmbedding(MegatronModule):
     def forward(self, codes: torch.Tensor) -> torch.Tensor:
         """Return the embeddings ``[num_frames, hidden_size]`` of the codes ``[num_frames]``.
 
-        The codes are from 0 to ``card``, Moshi's initial token. Every rank gets the whole
+        The codes are from 0 to ``num_codes``, Moshi's initial token. Every rank gets the whole
         embeddings.
         """
         return self.embedding(codes)

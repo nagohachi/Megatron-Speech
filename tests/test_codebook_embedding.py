@@ -16,8 +16,8 @@ from tests.tensor_parallel_shard import take_shard
 pytestmark = pytest.mark.gpu
 logger = logging.getLogger(__name__)
 
-# An odd number of rows, card + 1, so that the table is padded for two tensor parallel ranks.
-EMBEDDING_CONFIG = CodebookEmbeddingConfig(card=10)
+# An odd number of rows, num_codes + 1, so that the table is padded for two tensor parallel ranks.
+EMBEDDING_CONFIG = CodebookEmbeddingConfig(num_codes=10)
 HIDDEN_SIZE = 64
 NUM_FRAMES = 40
 
@@ -38,7 +38,7 @@ def build_llm_config(dtype: torch.dtype, tensor_parallel_size: int) -> Transform
 def build_reference() -> ScaledEmbedding:
     """Build Kyutai's embedding of Moshi with random fp32 weights, the same on every rank."""
     torch.manual_seed(0)
-    return ScaledEmbedding(EMBEDDING_CONFIG.card + 1, HIDDEN_SIZE, zero_idx=-1).cuda()
+    return ScaledEmbedding(EMBEDDING_CONFIG.num_codes + 1, HIDDEN_SIZE, zero_idx=-1).cuda()
 
 
 def pad_rows(weight: torch.Tensor, num_rows: int) -> torch.Tensor:
@@ -64,10 +64,10 @@ def build_embedding(
 
 @pytest.fixture(name="codes")
 def build_codes() -> torch.Tensor:
-    """Build codes from 0 to ``card``, the initial token, the same on every rank."""
+    """Build codes from 0 to ``num_codes``, the initial token, the same on every rank."""
     torch.manual_seed(1)
-    codes = torch.randint(EMBEDDING_CONFIG.card + 1, (NUM_FRAMES,), device="cuda")
-    codes[:2] = torch.tensor([0, EMBEDDING_CONFIG.card])
+    codes = torch.randint(EMBEDDING_CONFIG.num_codes + 1, (NUM_FRAMES,), device="cuda")
+    codes[:2] = torch.tensor([0, EMBEDDING_CONFIG.num_codes])
     return codes
 
 
@@ -123,8 +123,9 @@ def test_accepts_zero_frames(tensor_parallel_size: int) -> None:
 
 
 def test_rejects_codebook_without_codes(tensor_parallel_size: int) -> None:
-    """Check that a codebook of no codes raises ValueError that names ``card``."""
-    with pytest.raises(ValueError, match="card must be at least 1"):
+    """Check that a codebook of no codes raises ValueError that names ``num_codes``."""
+    with pytest.raises(ValueError, match="num_codes must be at least 1"):
         CodebookEmbedding(
-            CodebookEmbeddingConfig(card=0), build_llm_config(torch.float32, tensor_parallel_size)
+            CodebookEmbeddingConfig(num_codes=0),
+            build_llm_config(torch.float32, tensor_parallel_size),
         )
