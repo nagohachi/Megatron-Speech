@@ -1,6 +1,5 @@
 from collections import deque
 
-from huggingface_hub import hf_hub_download
 from lhotse.supervision import AlignmentItem
 from sentencepiece import SentencePieceProcessor
 
@@ -10,11 +9,7 @@ from megatron_speech.data.text_stream import TimedTokens
 FRAMES_PER_SECOND = 12.5
 PAD = 3
 EPAD = 0
-# Text tokenizer of J-Moshi and LLM-jp-Moshi.
-JAPANESE_TOKENIZER = SentencePieceProcessor(
-    hf_hub_download("rinna/japanese-gpt2-medium", "spiece.model")
-)
-# Words of a speaker within 1.6 s, not in the order of time. The tokenizer makes one token of
+# Words of a speaker within 1.6 s, not in the order of time. J-Moshi's tokenizer makes one token of
 # 今, 日 and の, and does not know 彁. 天気 overlaps in time with です, and ね has no duration.
 JAPANESE_WORDS = [
     AlignmentItem("天気", 0.72, 0.3),

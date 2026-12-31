@@ -3,8 +3,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import torch
+from huggingface_hub import hf_hub_download
 from lhotse import MonoCut, Recording, SupervisionSegment
 from lhotse.supervision import AlignmentItem
+from sentencepiece import SentencePieceProcessor
 
 from megatron_speech.data.codec_shar import CODEC_FIELD
 from megatron_speech.data.multi_stream import TEXT_STREAM_NAME
@@ -14,7 +16,6 @@ from megatron_speech.data.transcript_tokenizers import JoinedWordTokenizer, Sepa
 from tests.moshi_text_reference import (
     EPAD,
     FRAMES_PER_SECOND,
-    JAPANESE_TOKENIZER,
     JAPANESE_WORDS,
     PAD,
     build_text_as_jmoshi,
@@ -22,6 +23,10 @@ from tests.moshi_text_reference import (
     tokenize_words_as_jmoshi,
 )
 
+# Text tokenizer of J-Moshi and LLM-jp-Moshi.
+JAPANESE_TOKENIZER = SentencePieceProcessor(
+    hf_hub_download("rinna/japanese-gpt2-medium", "spiece.model")
+)
 NUM_FRAMES = 20
 NUM_CODEBOOKS = 3
 CHANNEL_STREAM_NAMES = ["model_audio", "user_audio"]

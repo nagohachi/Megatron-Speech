@@ -7,11 +7,14 @@ from megatron_speech.data.text_stream import TimedTokens
 from megatron_speech.data.transcript_tokenizers import JoinedWordTokenizer, SeparateWordTokenizer
 from tests.moshi_text_reference import (
     EPAD,
-    JAPANESE_TOKENIZER,
     JAPANESE_WORDS,
     tokenize_words_as_jmoshi,
 )
 
+# Text tokenizer of J-Moshi and LLM-jp-Moshi.
+JAPANESE_TOKENIZER = SentencePieceProcessor(
+    hf_hub_download("rinna/japanese-gpt2-medium", "spiece.model")
+)
 # Text tokenizer of Kyutai's Moshi, which splits the characters it does not know into bytes.
 KYUTAI_TOKENIZER = SentencePieceProcessor(
     hf_hub_download("kyutai/moshiko-pytorch-bf16", "tokenizer_spm_32k_3.model")
