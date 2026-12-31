@@ -114,10 +114,14 @@ def test_cuts_hold_shape_of_codec_output(config_path: Path, tmp_path: Path) -> N
     shar_dir = write_audio_shar(tmp_path, 2, 24000)
     main(["--config", str(config_path), str(shar_dir), str(tmp_path / "codes")])
     codes_dir = tmp_path / "codes"
-    cuts_only = CutSet.from_shar(fields={"cuts": sorted(codes_dir.glob("cuts.*.jsonl.gz"))})
-    for cut_only, codec_cut in zip(cuts_only, CutSet.from_shar(in_dir=codes_dir), strict=True):
-        shape = list(codec_cut.load_custom(CODEC_FIELD).shape)
-        assert getattr(cut_only, CODEC_FIELD).shape == shape
+    shapes_in_cut_files = [
+        getattr(cut, CODEC_FIELD).shape
+        for cut in CutSet.from_shar(fields={"cuts": sorted(codes_dir.glob("cuts.*.jsonl.gz"))})
+    ]
+    codec_output_shapes = [
+        list(cut.load_custom(CODEC_FIELD).shape) for cut in CutSet.from_shar(in_dir=codes_dir)
+    ]
+    assert shapes_in_cut_files == codec_output_shapes
 
 
 def test_encodes_chunks_of_long_audio_independently(
