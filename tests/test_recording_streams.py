@@ -138,6 +138,27 @@ def test_pads_text_without_words_of_text_channel() -> None:
     )
 
 
+def test_leaves_out_words_before_cut() -> None:
+    """Check that a word that starts before the cut is not in the text.
+
+    A supervision that runs into the cut from before keeps all its words.
+    """
+    cut = build_cut()
+    early_word = AlignmentItem("hi", CUT_START - 0.5, 0.6)
+    cut.supervisions[0].alignment = {"word": [early_word, *CHANNEL_WORDS[0]]}
+    streams = build_reader(split_codebooks=False, text_channel=0).read(cut)
+    expected_text = TEXT_STREAM_BUILDER.build(
+        [
+            TimedTokens(WORD_TOKEN_IDS[word.symbol.strip()], word.start - CUT_START)
+            for word in CHANNEL_WORDS[0]
+        ],
+        NUM_FRAMES,
+    )
+    torch.testing.assert_close(
+        streams.streams[TEXT_STREAM_NAME].values, expected_text, rtol=0, atol=0
+    )
+
+
 def test_rejects_supervision_without_words() -> None:
     """Check that a supervision of the text channel without a word alignment is an error."""
     cut = build_cut()

@@ -67,7 +67,7 @@ class RecordingStreamsReader:
         cut
             Recording with the codec output and with the word alignment of every supervision of
             ``text_channel``. The start times of the words are seconds from the start of the
-            recording, as lhotse stores them.
+            recording, as lhotse stores them. Words that start before the cut are left out.
 
         Returns
         -------
@@ -99,9 +99,11 @@ class RecordingStreamsReader:
                 raise ValueError(
                     f"supervision {supervision.id} of cut {cut.id} has no word alignment"
                 )
+            # As Kyutai's moshi-finetune, a word that starts before the cut is not in its text.
             timed_tokens += [
                 TimedTokens(self.tokenizer.encode(word.symbol.strip()), word.start - cut.start)
                 for word in supervision.alignment["word"]
+                if word.start >= cut.start
             ]
         num_frames = next(iter(audio_streams.values())).values.size(0)
         all_frames_mask = torch.ones(num_frames, dtype=torch.bool)
