@@ -23,6 +23,7 @@ from megatron_speech.data.provider import PackedRowDatasetsProvider, SharDataCon
 from megatron_speech.data.recording_streams import RecordingStreamsReader
 from megatron_speech.data.sampling import TokenBucketingConfig
 from megatron_speech.data.text_stream import TextStreamBuilder
+from megatron_speech.data.transcript_tokenizers import SeparateWordTokenizer
 
 FRAMES_PER_SECOND = 12.5
 NUM_CODEBOOKS = 2
@@ -81,7 +82,7 @@ READER = RecordingStreamsReader(
         divide_by_frame_duration=False,
         fill_first_padding_frame=False,
     ),
-    tokenizer=WordTokenizer(),
+    transcript_tokenizer=SeparateWordTokenizer(WordTokenizer()),
     drop_words_without_duration=True,
 )
 

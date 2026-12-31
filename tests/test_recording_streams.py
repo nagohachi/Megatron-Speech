@@ -10,7 +10,17 @@ from megatron_speech.data.codec_shar import CODEC_FIELD
 from megatron_speech.data.multi_stream import TEXT_STREAM_NAME
 from megatron_speech.data.recording_streams import RecordingStreamsReader
 from megatron_speech.data.text_stream import TextStreamBuilder, TimedTokens
-from tests.moshi_text_reference import EPAD, FRAMES_PER_SECOND, PAD, build_text_as_kyutai
+from megatron_speech.data.transcript_tokenizers import JoinedWordTokenizer, SeparateWordTokenizer
+from tests.moshi_text_reference import (
+    EPAD,
+    FRAMES_PER_SECOND,
+    JAPANESE_TOKENIZER,
+    JAPANESE_WORDS,
+    PAD,
+    build_text_as_jmoshi,
+    build_text_as_kyutai,
+    tokenize_words_as_jmoshi,
+)
 
 NUM_FRAMES = 20
 NUM_CODEBOOKS = 3
@@ -81,7 +91,7 @@ def build_reader(split_codebooks: bool, text_channel: int) -> RecordingStreamsRe
         split_codebooks,
         text_channel,
         TEXT_STREAM_BUILDER,
-        WordTokenizer(),
+        SeparateWordTokenizer(WordTokenizer()),
         drop_words_without_duration=True,
     )
 
@@ -207,6 +217,31 @@ def test_reads_window_as_kyutai(frames: range) -> None:
         assert torch.equal(window.streams[name].values, recording_window.streams[name].values)
 
 
+def test_reads_japanese_as_jmoshi() -> None:
+    """Check that the text of a recording in Japanese is J-Moshi's, from the words to the frames."""
+    cut = build_cut()
+    cut.start = 0.0
+    cut.supervisions[0].alignment = {"word": JAPANESE_WORDS}
+    reader = RecordingStreamsReader(
+        CHANNEL_STREAM_NAMES,
+        split_codebooks=False,
+        text_channel=0,
+        text_stream_builder=replace(
+            TEXT_STREAM_BUILDER,
+            keep_and_shift=True,
+            divide_by_frame_duration=True,
+            fill_first_padding_frame=True,
+        ),
+        transcript_tokenizer=JoinedWordTokenizer(JAPANESE_TOKENIZER, space_between_words=False),
+        drop_words_without_duration=False,
+    )
+    expected_text = build_text_as_jmoshi(
+        tokenize_words_as_jmoshi(JAPANESE_WORDS, JAPANESE_TOKENIZER, space_between_words=False),
+        NUM_FRAMES,
+    )
+    assert reader.read(cut).streams[TEXT_STREAM_NAME].values.tolist() == expected_text
+
+
 @pytest.mark.parametrize("drop_words_without_duration", [False, True])
 def test_words_without_duration(drop_words_without_duration: bool) -> None:
     """Check that the words that do not end after they start are dropped only with the setting.
@@ -270,6 +305,6 @@ def test_rejects_invalid_settings(
             split_codebooks=False,
             text_channel=text_channel,
             text_stream_builder=TEXT_STREAM_BUILDER,
-            tokenizer=WordTokenizer(),
+            transcript_tokenizer=SeparateWordTokenizer(WordTokenizer()),
             drop_words_without_duration=True,
         )
