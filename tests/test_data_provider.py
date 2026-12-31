@@ -95,6 +95,12 @@ def test_other_sampling_rate_is_resampled(cuts: CutSet) -> None:
     ]
 
 
+def test_dataset_rejects_impossible_padding() -> None:
+    """Check that a padding to a multiple of 0 is rejected with the name of the setting."""
+    with pytest.raises(ValueError, match="pad_to_multiple"):
+        AudioTextDataset(CharExampleBuilder(), pad_to_multiple=0)
+
+
 @pytest.fixture(name="provider", scope="module")
 def build_provider(shar_dir: Path) -> PackedRowDatasetsProvider:
     """Build the provider of the shards for training and validation, with 2 workers."""
@@ -232,12 +238,6 @@ def test_evaluations_reject_empty_data(provider: PackedRowDatasetsProvider) -> N
     """Check that validation data without micro-batches is rejected instead of read forever."""
     with pytest.raises(RuntimeError, match="no micro-batch"):
         next(provider.iterate_evaluations([]))
-
-
-def test_dataset_rejects_impossible_padding() -> None:
-    """Check that a padding to a multiple of 0 is rejected with the name of the setting."""
-    with pytest.raises(ValueError, match="pad_to_multiple"):
-        AudioTextDataset(CharExampleBuilder(), pad_to_multiple=0)
 
 
 def test_provider_rejects_evaluations_without_micro_batches(shar_dir: Path) -> None:
