@@ -47,7 +47,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m torch.distributed.run --nproc-
 
 ### WER の測定
 
-HF 形式のモデルで発話を書き起こし、WER（word error rate）を測る。PEFT の adapter を付けたモデルも測れる。詳細は [docs/evaluation.md](docs/evaluation.md) にある。
+HF 形式のモデルで発話を書き起こし、WER（word error rate）と CER（character error rate）を測る。PEFT の adapter を付けたモデルも測れる。詳細は [docs/evaluation.md](docs/evaluation.md) にある。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.evaluation.wer <recipe> <モデル> <Shar のディレクトリ> <出力先>

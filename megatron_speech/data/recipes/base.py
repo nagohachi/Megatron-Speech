@@ -23,9 +23,10 @@ class CorpusRecipe(ABC):
 
     @abstractmethod
     def normalize_for_scoring(self, transcript: str) -> str:
-        """Return ``transcript`` in the form whose words are compared when the WER is measured.
+        """Return ``transcript`` in the form that is compared when the WER and the CER are measured.
 
         References and hypotheses are both normalized with it, so that differences in writing,
         such as case and punctuation, are not counted as errors. The words are separated by
-        spaces.
+        spaces, which the CER counts as characters. For a language that is written without
+        spaces, such as Japanese, the form has no spaces, and only the CER is meaningful.
         """
