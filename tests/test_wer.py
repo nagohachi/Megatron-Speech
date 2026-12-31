@@ -44,6 +44,8 @@ HF_CONFIG = Qwen3ASRConfig(
     tie_word_embeddings=False,
 )
 MAX_NEW_TOKENS = 12
+# A reference without spaces, whose errors only the CER counts one by one.
+JAPANESE_TRANSCRIPT = "音声認識の例"
 
 
 def calc_num_errors(reference: Sequence[str], hypothesis: Sequence[str]) -> int:
@@ -122,11 +124,16 @@ def build_shar(
     """Write the waveforms as Shar shards.
 
     The transcripts are those of ``hf_transcripts``, but that of the first waveform is
-    ``TRANSCRIPT`` and that of the second one is Japanese, which has no spaces, so that a part of
-    the words and of the characters are errors.
+    ``TRANSCRIPT`` and that of the second one is ``JAPANESE_TRANSCRIPT``, so that a part of the
+    words and of the characters are errors.
     """
     data_dir = tmp_path_factory.mktemp("data")
-    transcripts = hf_transcripts | dict(zip(waveforms, [TRANSCRIPT, "音声認識の例"], strict=False))
+    first_name, second_name, *_ = waveforms
+    transcripts = {
+        **hf_transcripts,
+        first_name: TRANSCRIPT,
+        second_name: JAPANESE_TRANSCRIPT,
+    }
 
     def build_cut(name: str) -> Cut:
         """Build the cut of the waveform of ``name`` with its transcript."""
