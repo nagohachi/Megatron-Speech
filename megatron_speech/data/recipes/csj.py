@@ -75,10 +75,20 @@ class _Word:
 
 
 def _build_talk_cuts(sdb_path: Path) -> list[Cut]:
-    """Build one cut per utterance of the talk of ``sdb_path``, whose WAV file is beside it.
+    """Build one cut per utterance of a talk of CSJ.
 
     Inter-pausal units are joined into utterances as Kaldi's and ESPnet's recipes join them:
     up to a pause longer than 0.5 seconds, or until the utterance is longer than 10 seconds.
+
+    Parameters
+    ----------
+    sdb_path
+        SDB file of the talk, with the WAV file beside it.
+
+    Returns
+    -------
+        The cuts in the order of time, each with the transcript as it is in CSJ, before
+        ``normalize_transcript``.
     """
 
     def read_words() -> Iterator[_Word]:
