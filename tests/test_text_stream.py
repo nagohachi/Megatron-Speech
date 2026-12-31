@@ -1,3 +1,5 @@
+from collections import deque
+
 import pytest
 import torch
 
@@ -43,6 +45,48 @@ TOKENS_BEFORE_EMPTY_WORD = [
     TimedTokens(token_ids=[10, 11, 12], start_time=calc_start_time(1)),
     TimedTokens(token_ids=[], start_time=calc_start_time(2)),
 ]
+# Tokens of 20 words that start exactly at the start of every third frame (0.24 s apart), where
+# Kyutai's and J-Moshi's start frames can differ. Some words have more tokens than fit before
+# the next word.
+FRAME_BOUNDARY_TOKENS = [
+    TimedTokens(
+        token_ids=list(range(10 * word, 10 * word + 1 + word % 5)),
+        start_time=round(0.24 * word, 2),
+    )
+    for word in range(1, 21)
+]
+
+
+def build_text_as_kyutai(timed_tokens: list[TimedTokens], num_frames: int) -> list[int]:
+    """Build the text as Kyutai's ``Interleaver.build_token_stream`` without keep_and_shift."""
+    text = [PAD] * num_frames
+    remaining_words = deque(timed_tokens)
+    remaining_tokens: deque[int] = deque()
+    for frame in range(num_frames):
+        while remaining_words and remaining_words[0].start_time * FRAMES_PER_SECOND < frame + 1:
+            remaining_tokens = deque(remaining_words.popleft().token_ids)
+        if remaining_tokens:
+            if frame > 0 and text[frame - 1] == PAD:
+                text[frame - 1] = EPAD
+            text[frame] = remaining_tokens.popleft()
+    return text
+
+
+def build_text_as_jmoshi(timed_tokens: list[TimedTokens], num_frames: int) -> list[int]:
+    """Build the text as J-Moshi's ``tokenize_and_pad_text`` from the times of its tokens."""
+    seconds_per_frame = 1 / FRAMES_PER_SECOND
+    text = [PAD] * num_frames
+    for token_group in timed_tokens:
+        for token_id in token_group.token_ids:
+            frame = int(token_group.start_time // seconds_per_frame)
+            while frame < num_frames and text[frame] != PAD:
+                frame += 1
+            if frame == num_frames:
+                return text
+            text[frame] = token_id
+            if frame > 0 and text[frame - 1] == PAD:
+                text[frame - 1] = EPAD
+    return text
 
 
 @pytest.fixture(name="builder")
@@ -53,6 +97,7 @@ def build_text_stream_builder(keep_and_shift: bool) -> TextStreamBuilder:
         padding_id=PAD,
         end_of_padding_id=EPAD,
         keep_and_shift=keep_and_shift,
+        divide_by_frame_duration=False,
     )
 
 
@@ -102,6 +147,51 @@ def test_drops_tokens_shifted_past_last_frame(builder: TextStreamBuilder) -> Non
 def test_matches_docstring_example(builder: TextStreamBuilder, expected_stream: list[int]) -> None:
     """Check that the builder gives the texts that the docstring of ``TextStreamBuilder`` shows."""
     assert builder.build(DOCSTRING_EXAMPLE_TOKENS, num_frames=6).tolist() == expected_stream
+
+
+@pytest.mark.parametrize("num_frames", [40, 80])
+def test_builds_text_as_kyutai(num_frames: int) -> None:
+    """Check that the text is Kyutai's for words that start at the start of a frame.
+
+    With 40 frames, the last words start after the last frame.
+    """
+    builder = TextStreamBuilder(
+        FRAMES_PER_SECOND, PAD, EPAD, keep_and_shift=False, divide_by_frame_duration=False
+    )
+    expected_text = build_text_as_kyutai(FRAME_BOUNDARY_TOKENS, num_frames)
+    assert builder.build(FRAME_BOUNDARY_TOKENS, num_frames).tolist() == expected_text
+
+
+@pytest.mark.parametrize("num_frames", [40, 80])
+def test_builds_text_as_jmoshi(num_frames: int) -> None:
+    """Check that the text is J-Moshi's for words that start at the start of a frame.
+
+    With 40 frames, the last words start after the last frame.
+    """
+    builder = TextStreamBuilder(
+        FRAMES_PER_SECOND, PAD, EPAD, keep_and_shift=True, divide_by_frame_duration=True
+    )
+    expected_text = build_text_as_jmoshi(FRAME_BOUNDARY_TOKENS, num_frames)
+    assert builder.build(FRAME_BOUNDARY_TOKENS, num_frames).tolist() == expected_text
+
+
+@pytest.mark.parametrize(
+    ("divide_by_frame_duration", "expected_stream"),
+    [(False, [PAD, PAD, EPAD, 10, PAD]), (True, [PAD, EPAD, 10, PAD, PAD])],
+)
+def test_places_word_at_frame_boundary(
+    divide_by_frame_duration: bool, expected_stream: list[int]
+) -> None:
+    """Check the example of the docstring: a word at 0.24 s, the start of frame 3."""
+    builder = TextStreamBuilder(
+        FRAMES_PER_SECOND,
+        PAD,
+        EPAD,
+        keep_and_shift=False,
+        divide_by_frame_duration=divide_by_frame_duration,
+    )
+    stream = builder.build([TimedTokens(token_ids=[10], start_time=0.24)], num_frames=5)
+    assert stream.tolist() == expected_stream
 
 
 @WITH_KEEP_AND_SHIFT
@@ -169,5 +259,9 @@ def test_rejects_frame_rate_of_zero() -> None:
     """Check that a frame rate of 0 raises ValueError when the builder is made."""
     with pytest.raises(ValueError, match="frames_per_second must be positive"):
         TextStreamBuilder(
-            frames_per_second=0, padding_id=PAD, end_of_padding_id=EPAD, keep_and_shift=False
+            frames_per_second=0,
+            padding_id=PAD,
+            end_of_padding_id=EPAD,
+            keep_and_shift=False,
+            divide_by_frame_duration=False,
         )

@@ -40,6 +40,12 @@ class TextStreamBuilder:
 
     ``frames_per_second`` is the frame rate of the audio codec, 12.5 for Moshi's Mimi.
 
+    ``divide_by_frame_duration``, a name of this code, chooses how the frame in which a part
+    starts is calculated. With False, the start time is multiplied by ``frames_per_second``, as
+    in Kyutai's moshi-finetune. With True, it is divided by the duration of a frame, as in
+    J-Moshi. The two differ only by rounding: with True, some parts that start exactly at the
+    start of a frame are placed one frame earlier, such as frame 2 instead of 3 for 0.24 s.
+
     For example, at 12.5 frames per second, "Hello" (tokens Hel and lo) starts at 0.10 s,
     "there" (one token) at 0.20 s and "how" (one token) at 0.42 s. Only frame 1 is left for
     "Hello" before "there" starts::
@@ -57,6 +63,7 @@ class TextStreamBuilder:
     padding_id: int
     end_of_padding_id: int
     keep_and_shift: bool
+    divide_by_frame_duration: bool
 
     def __post_init__(self) -> None:
         """Check that the frame rate is positive."""
@@ -87,10 +94,14 @@ class TextStreamBuilder:
             If a part starts before 0 seconds.
         """
         ordered_timed_tokens = sorted(timed_tokens, key=lambda token_group: token_group.start_time)
-        start_frames = [
-            math.floor(token_group.start_time * self.frames_per_second)
-            for token_group in ordered_timed_tokens
-        ]
+        start_times = [token_group.start_time for token_group in ordered_timed_tokens]
+        if self.divide_by_frame_duration:
+            frame_duration = 1 / self.frames_per_second
+            start_frames = [int(start_time // frame_duration) for start_time in start_times]
+        else:
+            start_frames = [
+                math.floor(start_time * self.frames_per_second) for start_time in start_times
+            ]
         if start_frames and start_frames[0] < 0:
             raise ValueError(
                 f"a start time of {ordered_timed_tokens[0].start_time} s is before the audio"
