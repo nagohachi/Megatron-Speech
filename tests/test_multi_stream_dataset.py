@@ -163,21 +163,24 @@ def test_splits_recordings_into_windows(
 def test_packs_windows_of_micro_batch(
     recording_cuts: CutSet, windowing: RecordingWindowing, pad_to_multiple: int
 ) -> None:
-    """Check that a micro-batch is the packed examples of its windows, in order."""
+    """Check that a micro-batch is the packed examples of its windows, in order.
+
+    The text is made for each window without ``delay_whole_recording``, and for the whole
+    recording with it. A word that starts in the last frame of a window makes them differ.
+    """
     dataset = MultiStreamDataset(READER, windowing, EXAMPLE_BUILDER, pad_to_multiple)
     window_cuts = CutSet.from_cuts(dataset.split_into_examples(recording_cuts))
     batch = dataset[window_cuts]
-    recordings = {cut.id: READER.read(cut) for cut in recording_cuts}
+    expected_windows = []
+    for cut in recording_cuts:
+        for frames in windowing.split(getattr(cut, CODEC_FIELD).shape[1]):
+            if windowing.delay_whole_recording:
+                window = windowing.take_window(READER.read(cut), frames)
+            else:
+                window = windowing.take_window(READER.read(cut, frames), range(len(frames)))
+            expected_windows.append(window)
     expected_batch = PackedMultiStreamBatch.build(
-        [
-            EXAMPLE_BUILDER.build(
-                windowing.take_window(
-                    recordings[cut.recording.id], range(*cut.custom[WINDOW_FIELD])
-                )
-            )
-            for cut in window_cuts
-        ],
-        pad_to_multiple,
+        [EXAMPLE_BUILDER.build(window) for window in expected_windows], pad_to_multiple
     )
     for name, value in vars(expected_batch).items():
         if isinstance(value, dict):

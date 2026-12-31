@@ -10,15 +10,15 @@ from megatron_speech.data.codec_shar import CODEC_FIELD
 from megatron_speech.data.multi_stream import TEXT_STREAM_NAME
 from megatron_speech.data.recording_streams import RecordingStreamsReader
 from megatron_speech.data.text_stream import TextStreamBuilder, TimedTokens
+from tests.moshi_text_reference import EPAD, FRAMES_PER_SECOND, PAD, build_text_as_kyutai
 
-FRAMES_PER_SECOND = 12.5
 NUM_FRAMES = 20
 NUM_CODEBOOKS = 3
 CHANNEL_STREAM_NAMES = ["model_audio", "user_audio"]
 TEXT_STREAM_BUILDER = TextStreamBuilder(
     FRAMES_PER_SECOND,
-    padding_id=0,
-    end_of_padding_id=1,
+    padding_id=PAD,
+    end_of_padding_id=EPAD,
     keep_and_shift=False,
     divide_by_frame_duration=False,
     fill_first_padding_frame=False,
@@ -169,6 +169,39 @@ def test_leaves_out_words_before_cut() -> None:
     torch.testing.assert_close(
         streams.streams[TEXT_STREAM_NAME].values, expected_text, rtol=0, atol=0
     )
+
+
+@pytest.mark.parametrize("frames", [range(0, 8), range(8, 16), range(16, 20)])
+def test_reads_window_as_kyutai(frames: range) -> None:
+    """Check that the text of a window is Kyutai's, and that its audio is that of the recording.
+
+    The first word starts in the last frame of the first window and has a token more than fits
+    there, and the second starts in the first frame of the last window, so that the text of the
+    whole recording has other tokens at both ends of the windows.
+    """
+    cut = build_cut()
+    words = [
+        AlignmentItem("hello", CUT_START + 7.5 / FRAMES_PER_SECOND, 0.1),
+        AlignmentItem("there", CUT_START + 16.5 / FRAMES_PER_SECOND, 0.1),
+    ]
+    cut.supervisions[0].alignment = {"word": words}
+    reader = build_reader(split_codebooks=False, text_channel=0)
+    window = reader.read(cut, frames)
+    window_start_time = CUT_START + frames.start / FRAMES_PER_SECOND
+    window_end_time = CUT_START + frames.stop / FRAMES_PER_SECOND
+    # Kyutai's InterleavedTokenizer takes the words that start in the window.
+    expected_text = build_text_as_kyutai(
+        [
+            TimedTokens(WORD_TOKEN_IDS[word.symbol], word.start - window_start_time)
+            for word in words
+            if window_start_time <= word.start < window_end_time
+        ],
+        len(frames),
+    )
+    assert window.streams[TEXT_STREAM_NAME].values.tolist() == expected_text
+    recording_window = reader.read(cut).take_frames(frames)
+    for name in CHANNEL_STREAM_NAMES:
+        assert torch.equal(window.streams[name].values, recording_window.streams[name].values)
 
 
 @pytest.mark.parametrize("drop_words_without_duration", [False, True])
