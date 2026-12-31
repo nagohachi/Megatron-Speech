@@ -184,7 +184,12 @@ class CSJRecipe(CorpusRecipe):
         unknown_parts = set(parts) - training_parts - EVAL_TALKS.keys()
         if unknown_parts:
             raise ValueError(f"CSJ has no parts {sorted(unknown_parts)}")
-        sdb_paths = {path.stem: path for path in corpus_dir.glob("dvd*/*/*.sdb")}
+        # The first DVD also has the SDB files of all talks in one directory, without the audio.
+        sdb_paths = {
+            path.stem: path
+            for path in corpus_dir.glob("dvd*/*/*.sdb")
+            if path.stem == path.parent.name
+        }
         if not sdb_paths:
             raise FileNotFoundError(f"no dvd*/<talk>/<talk>.sdb in {corpus_dir}")
 

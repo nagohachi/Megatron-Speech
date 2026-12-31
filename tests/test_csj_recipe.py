@@ -46,7 +46,10 @@ UTTERANCES = [
 
 @pytest.fixture(name="corpus_dir", scope="module")
 def build_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Build a CSJ whose talks all have ``SDB_ROWS`` and ``WAVEFORM``, laid out as the DVDs."""
+    """Build a CSJ whose talks all have ``SDB_ROWS`` and ``WAVEFORM``, laid out as the DVDs.
+
+    The first DVD has another copy of the SDB files, without the audio.
+    """
     corpus_dir = tmp_path_factory.mktemp("CSJ")
     sdb_lines = []
     for row in SDB_ROWS.splitlines():
@@ -63,6 +66,10 @@ def build_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
         talk_dir.mkdir(parents=True)
         (talk_dir / f"{talk_id}.sdb").write_text("".join(sdb_lines), encoding="cp932")
         sf.write(talk_dir / f"{talk_id}.wav", WAVEFORM, SAMPLING_RATE, subtype="FLOAT")
+    sdb_dir = corpus_dir / "dvd1" / "SDB"
+    sdb_dir.mkdir(parents=True)
+    for sdb_path in corpus_dir.glob("dvd3/*/*.sdb"):
+        (sdb_dir / sdb_path.name).write_bytes(sdb_path.read_bytes())
     return corpus_dir
 
 
