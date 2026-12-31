@@ -34,14 +34,14 @@ SDB_ROWS = """\
 0008 00011.000-00021.001|長い|長い|形容詞
 0009 00021.101-00022.000|発話|発話|名詞
 """
-# The utterances of a talk: the start and the duration in seconds, by transcript.
-UTTERANCE_TIMES = {
-    "えー音声にん認識": (0.5, 1.5),
-    "うん": (2.501, 0.499),
-    "ＳＮ二十五": (4.0, 2.0),
-    "長い": (11.0, 10.001),
-    "発話": (21.101, 0.899),
-}
+# The utterances of a talk, with the times in seconds.
+UTTERANCES = [
+    {"text": "えー音声にん認識", "start": 0.5, "duration": 1.5},
+    {"text": "うん", "start": 2.501, "duration": 0.499},
+    {"text": "ＳＮ二十五", "start": 4.0, "duration": 2.0},
+    {"text": "長い", "start": 11.0, "duration": 10.001},
+    {"text": "発話", "start": 21.101, "duration": 0.899},
+]
 
 
 @pytest.fixture(name="corpus_dir", scope="module")
@@ -81,7 +81,10 @@ def test_units_are_joined_into_utterances(cuts_by_part: dict[str, CutSet]) -> No
     than 10 seconds of speech begins an utterance, and masked speech and noise are in none.
     """
     cuts = [cut for cut in cuts_by_part["eval1"] if cut.recording_id == "A01M0097"]
-    assert {cut.supervisions[0].text: (cut.start, cut.duration) for cut in cuts} == UTTERANCE_TIMES
+    assert [
+        {"text": cut.supervisions[0].text, "start": cut.start, "duration": cut.duration}
+        for cut in cuts
+    ] == UTTERANCES
 
 
 def test_cuts_hold_audio_of_utterances(cuts_by_part: dict[str, CutSet]) -> None:
@@ -108,7 +111,7 @@ def test_parts_hold_their_talks(cuts_by_part: dict[str, CutSet]) -> None:
         for part in ["train_dev", "train_nodev"]
         for cut in cuts_by_part[part]
     ]
-    assert transcripts == list(UTTERANCE_TIMES)
+    assert transcripts == [utterance["text"] for utterance in UTTERANCES]
     assert len(cuts_by_part["train_dev"]) == 2
 
 
