@@ -20,6 +20,9 @@ SHARD_SIZE = 2
 # Samples of each recording at 24 kHz: whole frames of 1920 samples, a part of a frame at the
 # end, and less than a frame.
 RECORDING_LENGTHS = [48000, 60001, 1000]
+# Chunk of 10 frames for the test of long audio.
+NUM_SAMPLES_PER_CHUNK = 10 * 1920
+MAX_CHUNK_SECONDS = NUM_SAMPLES_PER_CHUNK / 24000
 
 
 @pytest.fixture(name="checkpoint_file", scope="module")
@@ -111,15 +114,15 @@ def test_encodes_chunks_of_long_audio_independently(
 ) -> None:
     """Check that audio longer than ``max_chunk_seconds`` has the codes of its chunks in a row."""
     shar_dir = write_audio_shar(tmp_path, 1, 24000)
-    override = "data.codec.max_chunk_seconds=0.8"
+    override = f"data.codec.max_chunk_seconds={MAX_CHUNK_SECONDS}"
     main(["--config", str(config_path), str(shar_dir), str(tmp_path / "codes"), override])
     audio_cuts = CutSet.from_shar(in_dir=shar_dir)
     codec_cuts = CutSet.from_shar(in_dir=tmp_path / "codes")
     for audio_cut, codec_cut in zip(audio_cuts, codec_cuts, strict=True):
         waveform = audio_cut.load_audio()[0]
         chunk_codes = [
-            run_reference_mimi(mimi_model, waveform[start : start + 19200])
-            for start in range(0, len(waveform), 19200)
+            run_reference_mimi(mimi_model, waveform[start : start + NUM_SAMPLES_PER_CHUNK])
+            for start in range(0, len(waveform), NUM_SAMPLES_PER_CHUNK)
         ]
         codes = read_codec_streams(codec_cut, ["audio"]).streams["audio"].values
         assert torch.equal(codes, torch.cat(chunk_codes))
