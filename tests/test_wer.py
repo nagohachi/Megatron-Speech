@@ -265,8 +265,8 @@ def test_error_rate_matches_edit_distance(
 ) -> None:
     """Check that a rate is the edits of all utterances divided by the length of the references."""
     utterances = read_utterances(output_dir)
-    references = [u["normalized_reference"] for u in utterances]
-    hypotheses = [u["normalized_hypothesis"] for u in utterances]
+    references = [utterance["normalized_reference"] for utterance in utterances]
+    hypotheses = [utterance["normalized_hypothesis"] for utterance in utterances]
     if unit == "words":
         references = [reference.split() for reference in references]
         hypotheses = [hypothesis.split() for hypothesis in hypotheses]
