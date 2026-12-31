@@ -7,8 +7,7 @@ class Codec(ABC):
     """Base class of the codecs that turn audio into the frames that a speech model is trained on.
 
     One subclass is written for each codec, and is built from its config and the device that it
-    runs on. Codecs are not trained: the audio is converted before the training, by
-    ``megatron_speech.data.codec_shar``.
+    runs on.
     """
 
     @property
