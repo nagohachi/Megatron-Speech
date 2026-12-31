@@ -37,6 +37,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.data.codec_sha
 - 出力先には、入力と同じ番号の `cuts.NNNNNN.jsonl.gz` と `codec_frames.NNNNNN.tar` を置く。cut は入力と同じで、音声の代わりに codec の出力を持つ。
 - codec の出力は、cut ごとに `[channel の数, フレームの数, ...]` の配列である。2 人の対話を 2 channel で録音した音声では、channel ごと（話者ごと）に別々に変換する。
 - 学習では、`read_codec_streams`（`megatron_speech/data/codec_shar.py`）で、channel ごとに 1 つの stream として読む。
+- Moshi などの学習では、`RecordingStreamsReader`（`megatron_speech/data/recording_streams.py`）で、channel ごとの音声の stream（codebook ごとに分けることもできる）と、1 つの channel の話者の text の stream を読む。text は、その channel の supervision の単語の時刻（`supervision.alignment["word"]`、時刻は録音の始まりからの秒）から作る。
 
 codec は、設定ファイルの `data.codec` の `type` で選ぶ。Moshi の codec の Mimi を使う例は `configs/codec/mimi.yaml` にある。
 

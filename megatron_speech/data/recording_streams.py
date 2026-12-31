@@ -1,0 +1,114 @@
+from dataclasses import dataclass
+from typing import Protocol
+
+import torch
+from lhotse.cut import Cut
+
+from megatron_speech.data.aligned_streams import AlignedStreams, FrameStream
+from megatron_speech.data.codec_shar import read_codec_streams
+from megatron_speech.data.multi_stream import TEXT_STREAM_NAME
+from megatron_speech.data.text_stream import TextStreamBuilder, TimedTokens
+
+
+class TextTokenizer(Protocol):
+    """Tokenizer of the words of a transcript, such as ``SentencePieceProcessor``."""
+
+    def encode(self, text: str) -> list[int]:
+        """Return the token ids of ``text``, without the tokens that start or end a sequence."""
+        ...
+
+
+@dataclass
+class RecordingStreamsReader:
+    """Reader of a recording as the streams that Moshi and similar models read, for training.
+
+    ``read`` takes a cut of the shards of ``megatron_speech.data.codec_shar`` and returns one
+    audio stream for each channel and the text stream ``text`` of the speaker of one channel,
+    the model's speaker. The words of the text are the word alignment of the supervisions of
+    that channel (``supervision.alignment["word"]``). Each word is tokenized alone, without
+    the spaces around it, as Kyutai's moshi-finetune does.
+
+    - ``channel_stream_names``: name of the audio stream of each channel, in the order of the
+      channels, such as ``["model_audio", "user_audio"]``.
+    - ``split_codebooks``: with True, each codebook of a channel is a stream of its own, named
+      ``{channel stream name}_{codebook}``, so that ``StreamDelayer`` can delay the acoustic
+      codebooks of Moshi. With False, a channel is one stream of all its codebooks or of its
+      latents.
+    - ``text_channel``: channel whose words make the text.
+    - ``text_stream_builder``: rule that places the tokens of the words on the frames.
+    - ``tokenizer``: tokenizer of the words.
+    """
+
+    channel_stream_names: list[str]
+    split_codebooks: bool
+    text_channel: int
+    text_stream_builder: TextStreamBuilder
+    tokenizer: TextTokenizer
+
+    def __post_init__(self) -> None:
+        """Check that the stream names differ from each other and that the text channel exists."""
+        if len(set(self.channel_stream_names)) != len(self.channel_stream_names):
+            raise ValueError(f"channel_stream_names has duplicates: {self.channel_stream_names}")
+        if TEXT_STREAM_NAME in self.channel_stream_names:
+            raise ValueError(
+                f"channel_stream_names has {TEXT_STREAM_NAME}, the name of the text stream"
+            )
+        if not 0 <= self.text_channel < len(self.channel_stream_names):
+            raise ValueError(
+                f"text_channel must be from 0 to {len(self.channel_stream_names) - 1}, the "
+                f"channels of channel_stream_names, got {self.text_channel}"
+            )
+
+    def read(self, cut: Cut) -> AlignedStreams:
+        """Return the audio streams and the text stream of ``cut``.
+
+        Parameters
+        ----------
+        cut
+            Recording with the codec output and with the word alignment of every supervision of
+            ``text_channel``. The start times of the words are seconds from the start of the
+            recording, as lhotse stores them. Words that start before the cut are left out.
+
+        Returns
+        -------
+        AlignedStreams
+            The audio streams and the text stream, present and a target at every frame.
+
+        Raises
+        ------
+        ValueError
+            If a supervision of ``text_channel`` has no word alignment, or if the recording has
+            another number of channels than ``channel_stream_names``.
+        """
+        channel_streams = read_codec_streams(cut, self.channel_stream_names)
+        if self.split_codebooks:
+            audio_streams = {
+                f"{name}_{codebook}": FrameStream(
+                    stream.values[:, codebook], stream.present_frame_mask, stream.target_frame_mask
+                )
+                for name, stream in channel_streams.streams.items()
+                for codebook in range(stream.values.size(1))
+            }
+        else:
+            audio_streams = channel_streams.streams
+        timed_tokens = []
+        for supervision in cut.supervisions:
+            if supervision.channel != self.text_channel:
+                continue
+            if not supervision.alignment or "word" not in supervision.alignment:
+                raise ValueError(
+                    f"supervision {supervision.id} of cut {cut.id} has no word alignment"
+                )
+            # As Kyutai's moshi-finetune, a word that starts before the cut is not in its text.
+            timed_tokens += [
+                TimedTokens(self.tokenizer.encode(word.symbol.strip()), word.start - cut.start)
+                for word in supervision.alignment["word"]
+                if word.start >= cut.start
+            ]
+        all_frames_mask = torch.ones(channel_streams.num_frames, dtype=torch.bool)
+        text_stream = FrameStream(
+            self.text_stream_builder.build(timed_tokens, channel_streams.num_frames),
+            all_frames_mask,
+            all_frames_mask,
+        )
+        return AlignedStreams({TEXT_STREAM_NAME: text_stream, **audio_streams})
