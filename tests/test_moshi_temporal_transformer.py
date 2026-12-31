@@ -184,7 +184,7 @@ def build_hidden_states() -> torch.Tensor:
     return torch.randn(BATCH_SIZE, NUM_STEPS, LM_CONFIG["dim"], device="cuda", requires_grad=True)
 
 
-def run_gpt_decoder(gpt_model: GPTModel, hidden_states: torch.Tensor) -> torch.Tensor:
+def calc_gpt_decoder_output(gpt_model: GPTModel, hidden_states: torch.Tensor) -> torch.Tensor:
     """Apply the GPT's layers to ``[batch, steps, dim]`` hidden states with its rotary positions."""
     output = gpt_model.decoder(
         hidden_states.transpose(0, 1),
@@ -205,7 +205,7 @@ def test_output_matches_moshi(
 ) -> None:
     """Check that the GPT's layers give the output of Moshi's temporal transformer."""
     with torch.no_grad():
-        output = run_gpt_decoder(gpt_model, hidden_states.to(dtype))
+        output = calc_gpt_decoder_output(gpt_model, hidden_states.to(dtype))
         expected = reference(hidden_states)
     error = calc_relative_error(output, expected)
     logger.info("%s, TP=%d: output max relative error %.2e", dtype, tensor_parallel_size, error)
@@ -224,7 +224,7 @@ def test_gradients_match_moshi(
     """Check that the input and every weight of the GPT's layers get the reference gradients."""
     gpt_hidden_states = hidden_states.detach().to(dtype).requires_grad_()
     expected = reference(hidden_states)
-    output = run_gpt_decoder(gpt_model, gpt_hidden_states)
+    output = calc_gpt_decoder_output(gpt_model, gpt_hidden_states)
     grad_output = torch.randn_like(expected)
     expected.backward(grad_output)
     output.backward(grad_output.to(dtype))
