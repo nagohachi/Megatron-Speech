@@ -40,11 +40,11 @@ class TextStreamBuilder:
 
     ``frames_per_second`` is the frame rate of the audio codec, 12.5 for Moshi's Mimi.
 
-    ``divide_by_frame_duration``, a name of this code, chooses how the frame in which a part
-    starts is calculated. With False, the start time is multiplied by ``frames_per_second``, as
-    in Kyutai's moshi-finetune. With True, it is divided by the duration of a frame, as in
-    J-Moshi. The two differ only by rounding: with True, some parts that start exactly at the
-    start of a frame are placed one frame earlier, such as frame 2 instead of 3 for 0.24 s.
+    ``divide_by_frame_duration`` places the parts in the same start frames as J-Moshi. With
+    True, the start time is divided by the duration of a frame, as in J-Moshi. With False, it is
+    multiplied by ``frames_per_second``, as in Kyutai's moshi-finetune. The two differ only by
+    rounding: with True, some parts that start exactly at the start of a frame are placed one
+    frame earlier, such as frame 2 instead of 3 for 0.24 s.
 
     For example, at 12.5 frames per second, "Hello" (tokens Hel and lo) starts at 0.10 s,
     "there" (one token) at 0.20 s and "how" (one token) at 0.42 s. Only frame 1 is left for
@@ -58,9 +58,10 @@ class TextStreamBuilder:
         4       0.32-0.40                      EPAD                   EPAD
         5       0.40-0.48   how                how                    how
 
-    ``fill_first_padding_frame``, a name of this code, chooses the order of the tokens when the
-    times of the parts are not in the order of ``timed_tokens``, as for the tokens of two words
-    of a speaker that overlap in time. It needs ``keep_and_shift=True``.
+    ``fill_first_padding_frame`` places the tokens in the same order as J-Moshi when two words
+    of a speaker overlap in time, so that the times of the tokens are not in the order of
+    ``timed_tokens``. It needs ``keep_and_shift=True``, and is a setting of its own because
+    ``keep_and_shift`` is a setting of Kyutai's code, which orders the words by their times.
 
     - False: the parts are placed in the order of their start times.
     - True: the parts are taken in the order of ``timed_tokens``, and each token goes on the
