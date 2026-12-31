@@ -21,6 +21,7 @@ TEXT_STREAM_BUILDER = TextStreamBuilder(
     end_of_padding_id=1,
     keep_and_shift=False,
     divide_by_frame_duration=False,
+    fill_first_padding_frame=False,
 )
 # Start of the cut in its recording; the start times of the words count from the recording.
 CUT_START = 1.0
