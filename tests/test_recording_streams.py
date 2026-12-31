@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
@@ -74,7 +76,12 @@ def build_cut() -> MonoCut:
 def build_reader(split_codebooks: bool, text_channel: int) -> RecordingStreamsReader:
     """Build the reader of the two channels of ``CODEC_FRAMES``."""
     return RecordingStreamsReader(
-        CHANNEL_STREAM_NAMES, split_codebooks, text_channel, TEXT_STREAM_BUILDER, WordTokenizer()
+        CHANNEL_STREAM_NAMES,
+        split_codebooks,
+        text_channel,
+        TEXT_STREAM_BUILDER,
+        WordTokenizer(),
+        drop_words_without_duration=True,
     )
 
 
@@ -163,6 +170,33 @@ def test_leaves_out_words_before_cut() -> None:
     )
 
 
+@pytest.mark.parametrize("drop_words_without_duration", [False, True])
+def test_words_without_duration(drop_words_without_duration: bool) -> None:
+    """Check that the words that do not end after they start are dropped only with the setting.
+
+    Kyutai's ``Interleaver._keep_those_with_duration`` keeps the words that start before they
+    end. The two words added here start where the text has no other token.
+    """
+    cut = build_cut()
+    words = [*CHANNEL_WORDS[0], AlignmentItem("hi", 1.7, 0.0), AlignmentItem("hi", 2.1, -0.1)]
+    cut.supervisions[0].alignment = {"word": words}
+    reader = replace(
+        build_reader(split_codebooks=False, text_channel=0),
+        drop_words_without_duration=drop_words_without_duration,
+    )
+    placed_words = CHANNEL_WORDS[0] if drop_words_without_duration else words
+    expected_text = TEXT_STREAM_BUILDER.build(
+        [
+            TimedTokens(WORD_TOKEN_IDS[word.symbol.strip()], word.start - CUT_START)
+            for word in placed_words
+        ],
+        NUM_FRAMES,
+    )
+    torch.testing.assert_close(
+        reader.read(cut).streams[TEXT_STREAM_NAME].values, expected_text, rtol=0, atol=0
+    )
+
+
 def test_rejects_supervision_without_words() -> None:
     """Check that a supervision of the text channel without a word alignment is an error."""
     cut = build_cut()
@@ -185,5 +219,10 @@ def test_rejects_invalid_settings(
     """Check that invalid stream names and text channels fail when the reader is built."""
     with pytest.raises(ValueError, match=message):
         RecordingStreamsReader(
-            channel_stream_names, False, text_channel, TEXT_STREAM_BUILDER, WordTokenizer()
+            channel_stream_names,
+            split_codebooks=False,
+            text_channel=text_channel,
+            text_stream_builder=TEXT_STREAM_BUILDER,
+            tokenizer=WordTokenizer(),
+            drop_words_without_duration=True,
         )
