@@ -5,6 +5,7 @@ import torch
 from megatron_speech.data.aligned_streams import (
     AlignedStreams,
     FrameStream,
+    RecordingWindowing,
     StreamDelay,
     StreamDelayer,
     WindowSplitter,
@@ -127,8 +128,13 @@ def build_window() -> AlignedStreams:
 @pytest.fixture(name="kyutai_example")
 def build_kyutai_example(window: AlignedStreams) -> MultiStreamExample:
     """Build the example of ``window``, delayed and with the initial frame, as Kyutai does."""
-    delayer = StreamDelayer(STREAM_DELAYS, keep_length=True)
-    return BUILDER.build(delayer.prepend_initial_frame(delayer.delay_streams(window)))
+    windowing = RecordingWindowing(
+        WindowSplitter(max_frames=NUM_WINDOW_FRAMES, split_evenly=False, min_frames=0),
+        StreamDelayer(STREAM_DELAYS, keep_length=True),
+        delay_whole_recording=False,
+    )
+    (frames,) = windowing.split(window.num_frames)
+    return BUILDER.build(windowing.take_window(window, frames))
 
 
 @pytest.fixture(name="kyutai_codes")
@@ -187,15 +193,16 @@ def build_jmoshi_examples() -> list[MultiStreamExample]:
 
     J-Moshi weighs the text loss in another way (#16), so the text loss weights are 1.
     """
-    delayer = StreamDelayer(STREAM_DELAYS, keep_length=False)
-    recording = delayer.prepend_initial_frame(
-        delayer.delay_streams(build_recording(NUM_RECORDING_FRAMES))
+    windowing = RecordingWindowing(
+        WindowSplitter(max_frames=MAX_WINDOW_FRAMES, split_evenly=True, min_frames=2),
+        StreamDelayer(STREAM_DELAYS, keep_length=False),
+        delay_whole_recording=True,
     )
-    splitter = WindowSplitter(max_frames=MAX_WINDOW_FRAMES, split_evenly=True, min_frames=0)
+    recording = build_recording(NUM_RECORDING_FRAMES)
     builder = MultiStreamExampleBuilder(AUDIO_DECODER_STREAM_NAMES, {})
     return [
-        builder.build(recording.take_frames(window))
-        for window in splitter.split(recording.num_frames)
+        builder.build(windowing.take_window(recording, frames))
+        for frames in windowing.split(recording.num_frames)
     ]
 
 

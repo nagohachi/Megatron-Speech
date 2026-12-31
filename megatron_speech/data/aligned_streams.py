@@ -235,6 +235,14 @@ class StreamDelayer:
                     f"{stream_delay.num_delay_frames}"
                 )
 
+    def count_delayed_frames(self, num_frames: int) -> int:
+        """Return the number of frames of a recording of ``num_frames`` after ``delay_streams``."""
+        if self.keep_length:
+            return num_frames
+        return num_frames + max(
+            stream_delay.num_delay_frames for stream_delay in self.delays.values()
+        )
+
     def _check_stream_names(self, streams: AlignedStreams) -> None:
         """Check that ``streams`` has the streams that ``delays`` names, and no others."""
         if streams.streams.keys() != self.delays.keys():
@@ -353,3 +361,72 @@ class StreamDelayer:
                 for name, stream in streams.streams.items()
             }
         )
+
+
+@dataclass
+class RecordingWindowing:
+    """Splitter of a recording into the windows that Moshi and similar models are trained on.
+
+    The windows are delayed as Kyutai or J-Moshi delays them. A window is split off by
+    ``window_splitter``, delayed by ``stream_delayer`` and given a frame of initial values in
+    front (``StreamDelayer.prepend_initial_frame``), so that ``MultiStreamExampleBuilder`` builds
+    its example. ``delay_whole_recording``, a name of this code, chooses the order of these
+    steps.
+
+    - False: the recording is split first, and each window is delayed and given the initial
+      frame, as Kyutai's moshi-finetune does.
+    - True: the whole recording is delayed and given the initial frame, and is then split, as
+      J-Moshi does.
+    """
+
+    window_splitter: WindowSplitter
+    stream_delayer: StreamDelayer
+    delay_whole_recording: bool
+
+    def __post_init__(self) -> None:
+        """Check that every window has an input frame and a target frame."""
+        if self.delay_whole_recording and self.window_splitter.min_frames < 2:
+            raise ValueError(
+                "with delay_whole_recording, a window is split off after the initial frame and "
+                "needs two frames, an input and a target; set window_splitter.min_frames to at "
+                f"least 2, got {self.window_splitter.min_frames}"
+            )
+
+    def split(self, num_frames: int) -> list[range]:
+        """Return the frames of each window of a recording of ``num_frames`` frames, in order.
+
+        The frames are those that ``take_window`` takes: frames of the recording, or with
+        ``delay_whole_recording`` frames of the delayed recording with the initial frame.
+        """
+        if self.delay_whole_recording:
+            num_frames = self.stream_delayer.count_delayed_frames(num_frames) + 1
+        return self.window_splitter.split(num_frames)
+
+    def take_window(self, streams: AlignedStreams, frames: range) -> AlignedStreams:
+        """Return the window at ``frames`` of ``streams``, delayed and with the initial frame.
+
+        Parameters
+        ----------
+        streams
+            Streams of the whole recording, before the delay.
+        frames
+            Frames of the window, as ``split`` returns them.
+
+        Returns
+        -------
+        AlignedStreams
+            The window, as ``MultiStreamExampleBuilder.build`` takes it.
+        """
+        delayer = self.stream_delayer
+        if self.delay_whole_recording:
+            return delayer.prepend_initial_frame(delayer.delay_streams(streams)).take_frames(frames)
+        return delayer.prepend_initial_frame(delayer.delay_streams(streams.take_frames(frames)))
+
+    def count_window_frames(self, frames: range) -> int:
+        """Return the number of frames of the window that ``take_window`` returns for ``frames``.
+
+        The streams are not read, so that a sampler can measure the windows before loading them.
+        """
+        if self.delay_whole_recording:
+            return len(frames)
+        return self.stream_delayer.count_delayed_frames(len(frames)) + 1
