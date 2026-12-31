@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -248,19 +248,30 @@ def test_adapter_keeps_bf16(
 
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-@pytest.mark.parametrize(("rate_name", "split"), [("wer", str.split), ("cer", list)])
-def test_error_rate_matches_edit_distance(
-    rate_name: str, split: Callable[[str], Sequence[str]], output_dir: Path
-) -> None:
-    """Check that a rate is the edits of all utterances divided by the length of the references."""
+def test_wer_matches_edit_distance(output_dir: Path) -> None:
+    """Check that the WER is the word edits of all utterances divided by the reference words."""
     utterances = read_utterances(output_dir)
-    references = [split(utterance["normalized_reference"]) for utterance in utterances]
-    hypotheses = [split(utterance["normalized_hypothesis"]) for utterance in utterances]
+    references = [utterance["normalized_reference"].split() for utterance in utterances]
+    hypotheses = [utterance["normalized_hypothesis"].split() for utterance in utterances]
     num_errors = sum(map(calc_num_errors, references, hypotheses))
-    reference_length = sum(map(len, references))
-    assert 0 < num_errors < reference_length
+    num_reference_words = sum(map(len, references))
+    assert 0 < num_errors < num_reference_words
     summary = json.loads((output_dir / "wer.json").read_text())
-    assert summary[rate_name] == num_errors / reference_length
+    assert summary["wer"] == num_errors / num_reference_words
+
+
+@pytest.mark.gpu
+@WITH_ONE_PROCESS
+def test_cer_matches_edit_distance(output_dir: Path) -> None:
+    """Check that the CER is the character edits of all utterances over the reference characters."""
+    utterances = read_utterances(output_dir)
+    references = [utterance["normalized_reference"] for utterance in utterances]
+    hypotheses = [utterance["normalized_hypothesis"] for utterance in utterances]
+    num_errors = sum(map(calc_num_errors, references, hypotheses))
+    num_reference_characters = sum(map(len, references))
+    assert 0 < num_errors < num_reference_characters
+    summary = json.loads((output_dir / "wer.json").read_text())
+    assert summary["cer"] == num_errors / num_reference_characters
 
 
 @pytest.mark.parametrize(
