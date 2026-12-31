@@ -365,12 +365,13 @@ class StreamDelayer:
 
 @dataclass
 class RecordingWindowing:
-    """Rule that turns a recording into the windows of training, as Kyutai or J-Moshi does.
+    """Splitter of a recording into the windows that Moshi and similar models are trained on.
 
-    A window is split off by ``window_splitter``, delayed by ``stream_delayer`` and given a frame
-    of initial values in front (``StreamDelayer.prepend_initial_frame``), so that
-    ``MultiStreamExampleBuilder`` builds its example. ``delay_whole_recording``, a name of this
-    code, chooses the order of these steps.
+    The windows are delayed as Kyutai or J-Moshi delays them. A window is split off by
+    ``window_splitter``, delayed by ``stream_delayer`` and given a frame of initial values in
+    front (``StreamDelayer.prepend_initial_frame``), so that ``MultiStreamExampleBuilder`` builds
+    its example. ``delay_whole_recording``, a name of this code, chooses the order of these
+    steps.
 
     - False: the recording is split first, and each window is delayed and given the initial
       frame, as Kyutai's moshi-finetune does.
