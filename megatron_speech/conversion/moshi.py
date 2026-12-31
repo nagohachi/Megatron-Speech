@@ -22,9 +22,11 @@ class MoshiConfigReader:
         ValueError
             For a setting that the Megatron arguments of ``build_megatron_args`` do not give: a
             ``gating`` other than ``silu``, a ``norm`` other than ``rms_norm_f32``, a
-            ``positional_embedding`` other than ``rope``, a ``max_period`` that is not a whole
-            number, no ``context``, attention that is not causal, a ``layer_scale``, repeated
-            keys and values (``kv_repeat``) or a bias in the text output (``bias_proj``).
+            ``positional_embedding`` other than ``rope``, attention that is not causal, a
+            ``layer_scale``, repeated keys and values (``kv_repeat``) or a bias in the text
+            output (``bias_proj``). Also for a missing or mistyped size: ``dim``,
+            ``num_heads``, ``num_layers``, ``context`` or ``text_card`` that is not an int, a
+            ``hidden_scale`` that is not a number or a ``max_period`` that is not a whole number.
         """
         # LMModel's defaults, for the settings that a config may leave out.
         default_values = {"causal": True, "layer_scale": None, "kv_repeat": 1, "bias_proj": False}
@@ -38,13 +40,22 @@ class MoshiConfigReader:
             value = lm_config.get(key, default_values.get(key))
             if value != expected_value:
                 raise ValueError(f"{key} must be {expected_value!r}, got {value!r}")
-        max_period = lm_config["max_period"]
-        if not isinstance(max_period, int | float) or max_period != int(max_period):
+        for key in ("dim", "num_heads", "num_layers", "context", "text_card"):
+            value = lm_config.get(key)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{key} must be an int, got {value!r}")
+        hidden_scale = lm_config.get("hidden_scale")
+        if isinstance(hidden_scale, bool) or not isinstance(hidden_scale, int | float):
+            raise ValueError(f"hidden_scale must be a number, got {hidden_scale!r}")
+        max_period = lm_config.get("max_period")
+        if (
+            isinstance(max_period, bool)
+            or not isinstance(max_period, int | float)
+            or max_period != int(max_period)
+        ):
             raise ValueError(
                 f"max_period must be a whole number for --rotary-base, got {max_period!r}"
             )
-        if not isinstance(lm_config.get("context"), int):
-            raise ValueError(f"context must be an int, got {lm_config.get('context')!r}")
         self.lm_config = lm_config
 
     def build_megatron_args(self) -> ConfigDict:

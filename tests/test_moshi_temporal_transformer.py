@@ -266,9 +266,21 @@ def test_ffn_size_matches_moshi(hidden_scale: float) -> None:
         ("bias_proj", True),
         ("max_period", 10000.5),
         ("context", None),
+        ("dim", 64.0),
+        ("hidden_scale", "4"),
     ],
 )
 def test_rejects_setting_that_megatron_does_not_give(key: str, value: ConfigValue) -> None:
     """Check that a setting of Kyutai's that the GPT cannot take raises ValueError naming it."""
     with pytest.raises(ValueError, match=f"^{key} must be"):
         MoshiConfigReader({**LM_CONFIG, key: value})
+
+
+@pytest.mark.parametrize(
+    "key", ["dim", "num_heads", "num_layers", "hidden_scale", "max_period", "context", "text_card"]
+)
+def test_rejects_config_without_size(key: str) -> None:
+    """Check that a config without one of the sizes raises ValueError naming it."""
+    lm_config = {name: value for name, value in LM_CONFIG.items() if name != key}
+    with pytest.raises(ValueError, match=f"^{key} must be"):
+        MoshiConfigReader(lm_config)
