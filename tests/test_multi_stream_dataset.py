@@ -79,6 +79,7 @@ READER = RecordingStreamsReader(
         end_of_padding_id=EPAD,
         keep_and_shift=False,
         divide_by_frame_duration=False,
+        fill_first_padding_frame=False,
     ),
     tokenizer=WordTokenizer(),
     drop_words_without_duration=True,

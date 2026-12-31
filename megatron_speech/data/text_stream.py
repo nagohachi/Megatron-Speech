@@ -40,11 +40,11 @@ class TextStreamBuilder:
 
     ``frames_per_second`` is the frame rate of the audio codec, 12.5 for Moshi's Mimi.
 
-    ``divide_by_frame_duration``, a name of this code, chooses how the frame in which a part
-    starts is calculated. With False, the start time is multiplied by ``frames_per_second``, as
-    in Kyutai's moshi-finetune. With True, it is divided by the duration of a frame, as in
-    J-Moshi. The two differ only by rounding: with True, some parts that start exactly at the
-    start of a frame are placed one frame earlier, such as frame 2 instead of 3 for 0.24 s.
+    ``divide_by_frame_duration`` places the parts in the same start frames as J-Moshi. With
+    True, the start time is divided by the duration of a frame, as in J-Moshi. With False, it is
+    multiplied by ``frames_per_second``, as in Kyutai's moshi-finetune. The two differ only by
+    rounding: with True, some parts that start exactly at the start of a frame are placed one
+    frame earlier, such as frame 2 instead of 3 for 0.24 s.
 
     For example, at 12.5 frames per second, "Hello" (tokens Hel and lo) starts at 0.10 s,
     "there" (one token) at 0.20 s and "how" (one token) at 0.42 s. Only frame 1 is left for
@@ -57,6 +57,24 @@ class TextStreamBuilder:
         3       0.24-0.32                      PAD                    there
         4       0.32-0.40                      EPAD                   EPAD
         5       0.40-0.48   how                how                    how
+
+    ``fill_first_padding_frame`` places the tokens in the same order as J-Moshi when two words
+    of a speaker overlap in time, so that the times of the tokens are not in the order of
+    ``timed_tokens``. It needs ``keep_and_shift=True``, and is a setting of its own because
+    ``keep_and_shift`` is a setting of Kyutai's code, which orders the words by their times.
+
+    - False: the parts are placed in the order of their start times.
+    - True: the parts are taken in the order of ``timed_tokens``, and each token goes on the
+      first frame with ``padding_id`` from the frame in which its part starts, as in J-Moshi. A
+      token can then come after tokens that start later.
+
+    For example, a word has the tokens a and b, which start in frames 1 and 6, and the next
+    word has c and d, which start in frames 3 and 5. With True, d finds EPAD in frame 5 and b in
+    frame 6::
+
+        frame                            0     1     2     3     4     5     6     7
+        fill_first_padding_frame=False   EPAD  a     EPAD  c     EPAD  d     b     PAD
+        fill_first_padding_frame=True    EPAD  a     EPAD  c     PAD   EPAD  b     d
     """
 
     frames_per_second: float
@@ -64,22 +82,25 @@ class TextStreamBuilder:
     end_of_padding_id: int
     keep_and_shift: bool
     divide_by_frame_duration: bool
+    fill_first_padding_frame: bool
 
     def __post_init__(self) -> None:
-        """Check that the frame rate is positive."""
+        """Check the frame rate, and that the settings of the placement fit together."""
         if self.frames_per_second <= 0:
             raise ValueError(f"frames_per_second must be positive, got {self.frames_per_second}")
+        if self.fill_first_padding_frame and not self.keep_and_shift:
+            raise ValueError("fill_first_padding_frame=True needs keep_and_shift=True")
 
     def build(self, timed_tokens: list[TimedTokens], num_frames: int) -> torch.Tensor:
         """Make the text for ``num_frames`` frames of audio from the parts in ``timed_tokens``.
 
-        The parts are placed in the order of their start times, and the tokens that do not fit
-        before the last frame are dropped.
+        The tokens that do not fit before the last frame are dropped.
 
         Parameters
         ----------
         timed_tokens
-            Parts of the transcript, in any order.
+            Parts of the transcript, in any order without ``fill_first_padding_frame``, and in
+            the order of the transcript with it.
         num_frames
             Number of audio frames that the text covers.
 
@@ -93,7 +114,11 @@ class TextStreamBuilder:
         ValueError
             If a part starts before 0 seconds.
         """
-        ordered_timed_tokens = sorted(timed_tokens, key=lambda token_group: token_group.start_time)
+        ordered_timed_tokens = timed_tokens
+        if not self.fill_first_padding_frame:
+            ordered_timed_tokens = sorted(
+                timed_tokens, key=lambda token_group: token_group.start_time
+            )
         start_times = [token_group.start_time for token_group in ordered_timed_tokens]
         if self.divide_by_frame_duration:
             frame_duration = 1 / self.frames_per_second
@@ -102,10 +127,8 @@ class TextStreamBuilder:
             start_frames = [
                 math.floor(start_time * self.frames_per_second) for start_time in start_times
             ]
-        if start_frames and start_frames[0] < 0:
-            raise ValueError(
-                f"a start time of {ordered_timed_tokens[0].start_time} s is before the audio"
-            )
+        if min(start_times, default=0) < 0:
+            raise ValueError(f"a start time of {min(start_times)} s is before the audio")
         stream = [self.padding_id] * num_frames
         # Frame after the last placed token.
         next_frame = 0
@@ -114,12 +137,18 @@ class TextStreamBuilder:
         for token_group, (start_frame, next_start_frame) in zip(
             ordered_timed_tokens, start_frame_pairs, strict=True
         ):
-            if self.keep_and_shift:
-                first_frame, end_frame = max(start_frame, next_frame), num_frames
+            if self.fill_first_padding_frame:
+                # Lazy, since the frame of a token depends on the tokens placed before it.
+                frames = (
+                    frame
+                    for frame in range(start_frame, num_frames)
+                    if stream[frame] == self.padding_id
+                )
+            elif self.keep_and_shift:
+                frames = range(max(start_frame, next_frame), num_frames)
             else:
-                first_frame, end_frame = start_frame, min(next_start_frame, num_frames)
-            # Stops at the end frame, or after the last token.
-            frames = range(first_frame, end_frame)
+                frames = range(start_frame, min(next_start_frame, num_frames))
+            # Stops at the end of the frames, or after the last token.
             for frame, token_id in zip(frames, token_group.token_ids, strict=False):
                 if frame > 0 and stream[frame - 1] == self.padding_id:
                     stream[frame - 1] = self.end_of_padding_id
