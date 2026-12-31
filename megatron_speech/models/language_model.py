@@ -73,7 +73,9 @@ class TargetLossLanguageModel(GPTModel):
         num_output_tokens
             Number of tokens, from id 0, that the model predicts; the softmax leaves out the
             logits of the ids from this number on, such as Moshi's initial text token, which
-            the input embeddings have and the output does not. None keeps every logit.
+            the input embeddings have and the output does not. The labels at the targets
+            must be below it; a label from it on gets a loss of about the largest value of the
+            dtype, as it is not checked, which would wait for the GPU. None keeps every logit.
         """
         # (sequence, batch) indices of the targets, in the layout of hidden_states. Indexing
         # with a boolean mask instead would run nonzero again for each tensor.
@@ -93,6 +95,10 @@ class TargetLossLanguageModel(GPTModel):
             )
         finally:
             self.output_layer.sequence_parallel = sequence_parallel
+        # GPTModel passes _scale_logits to its output processor as scale_logits; a caller that
+        # runs after forward, such as the model around MultiStreamLanguageModel, has no such
+        # argument.
+        logits = self._scale_logits(logits)
         if num_output_tokens is not None:
             # logits [targets, 1, vocabulary / TP] hold this rank's part of the vocabulary. The
             # lowest value instead of -inf keeps Megatron's cross entropy free of inf - inf.
@@ -104,10 +110,7 @@ class TargetLossLanguageModel(GPTModel):
                 token_ids >= num_output_tokens, torch.finfo(logits.dtype).min
             )
         target_labels = labels.transpose(0, 1)[target_indices].unsqueeze(0)
-        # GPTModel passes _scale_logits to its output processor as scale_logits; a caller that
-        # runs after forward, such as the model around MultiStreamLanguageModel, has no such
-        # argument.
-        target_loss = self.compute_language_model_loss(target_labels, self._scale_logits(logits))
+        target_loss = self.compute_language_model_loss(target_labels, logits)
         loss = target_loss.new_zeros(hidden_states.shape[:2])
         return loss.index_put(target_indices, target_loss[0]).transpose(0, 1).contiguous()
 
