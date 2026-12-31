@@ -38,7 +38,7 @@ def write_mimi_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
-@pytest.fixture(name="mimi", scope="module")
+@pytest.fixture(name="mimi_model", scope="module")
 def load_mimi(checkpoint_file: Path) -> MimiModel:
     """Load the reference, the Mimi of the ``moshi`` package."""
     return loaders.get_mimi(checkpoint_file, device=DEVICE, num_codebooks=NUM_CODEBOOKS)
@@ -72,10 +72,10 @@ def write_audio_shar(directory: Path, num_channels: int, sampling_rate: int) -> 
     return shar_dir
 
 
-def encode_with_reference(mimi: MimiModel, waveform: np.ndarray) -> torch.Tensor:
+def encode_with_reference(mimi_model: MimiModel, waveform: np.ndarray) -> torch.Tensor:
     """Return the codes ``[num_frames, num_codebooks]`` that the package gives one channel."""
     with torch.no_grad():
-        return mimi.encode(torch.from_numpy(waveform)[None, None].to(DEVICE))[0].T.cpu()
+        return mimi_model.encode(torch.from_numpy(waveform)[None, None].to(DEVICE))[0].T.cpu()
 
 
 @pytest.mark.parametrize("sampling_rate", [24000, 16000])
@@ -84,7 +84,7 @@ def test_streams_hold_codes_of_each_channel(
     stream_names: list[str],
     sampling_rate: int,
     config_path: Path,
-    mimi: MimiModel,
+    mimi_model: MimiModel,
     tmp_path: Path,
 ) -> None:
     """Check that each channel becomes a stream with the codes that the package gives it."""
@@ -98,7 +98,7 @@ def test_streams_hold_codes_of_each_channel(
         waveforms = audio_cut.resample(24000).load_audio()
         assert list(streams) == stream_names
         for stream, waveform in zip(streams.values(), waveforms, strict=True):
-            reference_codes = encode_with_reference(mimi, waveform)
+            reference_codes = encode_with_reference(mimi_model, waveform)
             # Random codes would hide a wrong frame or codebook if they were all the same.
             assert len(reference_codes.unique()) > 1
             assert torch.equal(stream.values, reference_codes)
@@ -107,7 +107,7 @@ def test_streams_hold_codes_of_each_channel(
 
 
 def test_encodes_chunks_of_long_audio_independently(
-    config_path: Path, mimi: MimiModel, tmp_path: Path
+    config_path: Path, mimi_model: MimiModel, tmp_path: Path
 ) -> None:
     """Check that audio longer than ``max_chunk_seconds`` has the codes of its chunks in a row."""
     shar_dir = write_audio_shar(tmp_path, 1, 24000)
@@ -118,7 +118,7 @@ def test_encodes_chunks_of_long_audio_independently(
     for audio_cut, codec_cut in zip(audio_cuts, codec_cuts, strict=True):
         waveform = audio_cut.load_audio()[0]
         chunk_codes = [
-            encode_with_reference(mimi, waveform[start : start + 19200])
+            encode_with_reference(mimi_model, waveform[start : start + 19200])
             for start in range(0, len(waveform), 19200)
         ]
         codes = read_codec_streams(codec_cut, ["audio"]).streams["audio"].values
