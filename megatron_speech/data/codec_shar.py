@@ -120,8 +120,9 @@ def main(argv: list[str] | None = None) -> None:
                 codec_placeholders[cut.id] = Array("shar", "", "", shape=list(codec_frames.shape))
                 writer.write(cut.id, codec_frames, codec_placeholders[cut.id])
         # As lhotse's Shar writer, the cuts hold the shape of the codec output, so that the
-        # frames of a recording are known from the cuts alone. The cuts come last, so that a
-        # shard with cuts is complete.
+        # frames of a recording are known from the cuts alone. They are read again from the
+        # file, since the cuts of the loop hold the loaded audio; the shapes are found by id.
+        # The cuts come last, so that a shard with cuts is complete.
         CutSet.from_cuts(
             cut.with_custom(CODEC_FIELD, codec_placeholders[cut.id])
             for cut in CutSet.from_file(cuts_path)
