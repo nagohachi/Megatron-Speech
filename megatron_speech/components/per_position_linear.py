@@ -51,8 +51,16 @@ class PerPositionLinear(ShardedModuleList):
             Layer that each position gets.
         num_positions
             Length of the sequences: the number of codebooks that the depth transformer predicts.
-        input_size, output_size, config, bias, linear_arguments
-            Arguments of ``linear_class``, as Megatron's attention and MLP pass them.
+        input_size
+            Number of input features of each position, before tensor parallelism splits them.
+        output_size
+            Number of output features of each position, before tensor parallelism splits them.
+        config
+            Config of the depth transformer, without sequence parallelism.
+        bias
+            Whether the layers have a bias, which must be False.
+        linear_arguments
+            Other arguments of ``linear_class``, which every position's layer gets as they are.
 
         Raises
         ------
