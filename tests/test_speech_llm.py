@@ -341,3 +341,17 @@ def test_rejects_audio_token_outside_vocabulary(config: SpeechLLMConfig) -> None
     config = replace(config, audio_token_id=VOCAB_SIZE)
     with pytest.raises(ValueError, match="audio_token_id=128 is outside the vocabulary"):
         build_speech_llm(config, ProcessGroupCollection.use_mpu_process_groups())
+
+
+def test_rejects_unknown_frozen_component(config: SpeechLLMConfig) -> None:
+    """Check that freezing a component that the speech LLM does not have raises ValueError."""
+    config = replace(config, frozen_components=("encoder", "llm"))
+    with pytest.raises(ValueError, match=r"frozen_components=\('encoder', 'llm'\) has \['llm'\]"):
+        build_speech_llm(config, ProcessGroupCollection.use_mpu_process_groups())
+
+
+def test_rejects_freezing_every_component(config: SpeechLLMConfig) -> None:
+    """Check that freezing every component, which leaves nothing to train, raises ValueError."""
+    config = replace(config, frozen_components=("encoder", "projector", "language_model"))
+    with pytest.raises(ValueError, match="freezes every component"):
+        build_speech_llm(config, ProcessGroupCollection.use_mpu_process_groups())

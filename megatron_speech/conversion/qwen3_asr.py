@@ -5,9 +5,12 @@ from megatron.bridge.models.conversion.param_mapping import (
     ReplicatedMapping,
 )
 from megatron.bridge.models.qwen.qwen3_bridge import Qwen3Bridge
+from transformers import Qwen3ASRConfig
 
 from megatron_speech.components.encoders.qwen3_asr import NUM_CONVOLUTIONS
+from megatron_speech.conversion.hf_config import HFConfigReader
 from megatron_speech.models.speech_llm import AUDIO_MODALITY, ENCODER_NAME
+from megatron_speech.training.config import ConfigDict
 
 # Qwen3-ASR's encoder, with names relative to the encoder and to Hugging Face's audio tower.
 # The convolutions and conv_out are not split over the tensor parallel ranks.
@@ -88,25 +91,117 @@ def _rebase_mappings(
     return rebased
 
 
-def build_qwen3_asr_mappings() -> list[MegatronParamMapping]:
-    """Map the speech LLM built as Qwen3-ASR to Hugging Face's ``Qwen3ASRForConditionalGeneration``.
+class Qwen3ASRConfigReader(HFConfigReader):
+    """Reader of Hugging Face's ``Qwen3ASRConfig``, the shape of a released Qwen3-ASR.
 
-    - Encoder: ``ENCODER_MAPPINGS`` under ``model.audio_tower``.
-    - Projector: ``PROJECTOR_MAPPINGS`` under ``model.multi_modal_projector``.
-    - LLM: Megatron-Bridge's table of Qwen3, under ``model.language_model``.
+    - Encoder: the ``qwen3_asr`` encoder with the fields of ``audio_config``.
+    - Projector: Qwen3-ASR's two linear layers, an ``mlp`` from the encoder's ``d_model`` to
+      ``output_dim``.
+    - LLM: Qwen3 of ``text_config``, with grouped-query attention, RMSNorm on the queries and
+      keys, SwiGLU and rotary positions.
     """
-    audio = f"modality_submodules.{AUDIO_MODALITY}."
-    return [
-        *_rebase_mappings(
-            ENCODER_MAPPINGS, f"{audio}encoders.{ENCODER_NAME}.", "", "model.audio_tower."
-        ),
-        *_rebase_mappings(
-            PROJECTOR_MAPPINGS, f"{audio}input_projections.0.", "", "model.multi_modal_projector."
-        ),
-        *_rebase_mappings(
-            Qwen3Bridge().mapping_registry().get_all_mappings(),
-            "language_model.",
-            "model.",
-            "model.language_model.",
-        ),
-    ]
+
+    def __init__(self, hf_config: Qwen3ASRConfig) -> None:
+        """Check that Megatron's layers can take the LLM of ``hf_config``.
+
+        Raises
+        ------
+        ValueError
+            For an LLM setting that the Megatron arguments of ``build_megatron_args`` do not
+            give: an activation other than SiLU, rotary positions other than the default ones
+            or with a fractional base, or biases in the attention.
+        """
+        text_config = hf_config.text_config
+        if text_config.hidden_act != "silu":
+            raise ValueError(
+                f"text_config.hidden_act must be 'silu' for SwiGLU, got {text_config.hidden_act!r}"
+            )
+        rope_type = text_config.rope_parameters["rope_type"]
+        if rope_type != "default":
+            raise ValueError(
+                f"text_config.rope_parameters['rope_type'] must be 'default', got {rope_type!r}"
+            )
+        rope_theta = text_config.rope_parameters["rope_theta"]
+        if rope_theta != int(rope_theta):
+            raise ValueError(
+                "text_config.rope_parameters['rope_theta'] must be a whole number for Megatron's "
+                f"--rotary-base, got {rope_theta}"
+            )
+        if text_config.attention_bias:
+            raise ValueError("text_config.attention_bias must be False")
+        self.hf_config = hf_config
+
+    def build_model_section(self) -> ConfigDict:
+        """Build the encoder and projector of Qwen3-ASR and its audio token."""
+        audio_config = self.hf_config.audio_config
+        return {
+            "encoder": {
+                "type": "qwen3_asr",
+                "num_mel_bins": audio_config.num_mel_bins,
+                "d_model": audio_config.d_model,
+                "encoder_layers": audio_config.encoder_layers,
+                "encoder_attention_heads": audio_config.encoder_attention_heads,
+                "encoder_ffn_dim": audio_config.encoder_ffn_dim,
+                "downsample_hidden_size": audio_config.downsample_hidden_size,
+                "n_window": audio_config.n_window,
+                "n_window_infer": audio_config.n_window_infer,
+                "activation_function": audio_config.activation_function,
+            },
+            "projector": {
+                "type": "mlp",
+                "input_size": audio_config.d_model,
+                "output_size": audio_config.output_dim,
+                "hidden_size": audio_config.d_model,
+                "activation": audio_config.activation_function,
+            },
+            "audio_token_id": self.hf_config.audio_token_id,
+        }
+
+    def build_megatron_args(self) -> ConfigDict:
+        """Build the Megatron arguments of Qwen3, the LLM of Qwen3-ASR."""
+        text_config = self.hf_config.text_config
+        return {
+            "num-layers": text_config.num_hidden_layers,
+            "hidden-size": text_config.hidden_size,
+            "ffn-hidden-size": text_config.intermediate_size,
+            "num-attention-heads": text_config.num_attention_heads,
+            "group-query-attention": True,
+            "num-query-groups": text_config.num_key_value_heads,
+            "kv-channels": text_config.head_dim,
+            "normalization": "RMSNorm",
+            "norm-epsilon": text_config.rms_norm_eps,
+            "qk-layernorm": True,
+            "swiglu": True,
+            "disable-bias-linear": True,
+            "position-embedding-type": "rope",
+            "rotary-base": int(text_config.rope_parameters["rope_theta"]),
+            "max-position-embeddings": text_config.max_position_embeddings,
+            "vocab-size": text_config.vocab_size,
+            "untie-embeddings-and-output-weights": not self.hf_config.tie_word_embeddings,
+        }
+
+    def build_mappings(self) -> list[MegatronParamMapping]:
+        """Build the table that ``MappingBridge`` loads the weights of a released Qwen3-ASR with.
+
+        - Encoder: ``ENCODER_MAPPINGS`` under ``model.audio_tower``.
+        - Projector: ``PROJECTOR_MAPPINGS`` under ``model.multi_modal_projector``.
+        - LLM: Megatron-Bridge's table of Qwen3, under ``model.language_model``.
+        """
+        audio = f"modality_submodules.{AUDIO_MODALITY}."
+        return [
+            *_rebase_mappings(
+                ENCODER_MAPPINGS, f"{audio}encoders.{ENCODER_NAME}.", "", "model.audio_tower."
+            ),
+            *_rebase_mappings(
+                PROJECTOR_MAPPINGS,
+                f"{audio}input_projections.0.",
+                "",
+                "model.multi_modal_projector.",
+            ),
+            *_rebase_mappings(
+                Qwen3Bridge().mapping_registry().get_all_mappings(),
+                "language_model.",
+                "model.",
+                "model.language_model.",
+            ),
+        ]

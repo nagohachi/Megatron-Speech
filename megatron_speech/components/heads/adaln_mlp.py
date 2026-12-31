@@ -10,6 +10,7 @@ from megatron.core.transformer import MegatronModule, TransformerConfig
 from megatron.core.transformer.mlp import MLP, MLPSubmodules
 
 from megatron_speech.components.activations import ACTIVATIONS
+from megatron_speech.components.containers import ShardedModuleDict, ShardedModuleList
 from megatron_speech.components.transformer_config import build_component_transformer_config
 
 MLP_SUBMODULES = MLPSubmodules(linear_fc1=TEColumnParallelLinear, linear_fc2=TERowParallelLinear)
@@ -189,7 +190,7 @@ class AdaLNMLPHead(MegatronModule):
             gated_linear_unit=False,
             activation_func=torch.nn.functional.silu,
         )
-        self.scalar_embeddings = torch.nn.ModuleDict(
+        self.scalar_embeddings = ShardedModuleDict(
             {
                 name: MLP(
                     scalar_embedding_config,
@@ -201,7 +202,7 @@ class AdaLNMLPHead(MegatronModule):
                 for name in head_config.scalar_condition_names
             }
         )
-        self.layers = torch.nn.ModuleList(
+        self.layers = ShardedModuleList(
             AdaLNLayer(config, tp_group) for _ in range(head_config.num_layers)
         )
         self.final_modulation = _build_column_parallel_linear(

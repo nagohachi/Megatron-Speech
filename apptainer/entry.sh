@@ -15,4 +15,7 @@ export TRITON_LIBCUDA_PATH=/.singularity.d/libs
 export CUDA_DEVICE_MAX_CONNECTIONS="${CUDA_DEVICE_MAX_CONNECTIONS:-1}"
 # Packed speech batches change shape every step; expandable segments limit fragmentation.
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+# Kernels that Transformers downloads from the Hugging Face Hub fail to load with the container's
+# PyTorch (undefined symbol); with NO, Transformers runs its PyTorch code instead.
+export USE_HUB_KERNELS="${USE_HUB_KERNELS:-NO}"
 exec "$@"

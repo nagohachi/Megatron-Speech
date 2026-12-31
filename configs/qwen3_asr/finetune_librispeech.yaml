@@ -1,0 +1,36 @@
+# Fine-tuning of every parameter of Qwen3-ASR-1.7B on LibriSpeech train-clean-100.
+#
+#   CUDA_VISIBLE_DEVICES=0,1 apptainer/run.sh python -m torch.distributed.run --nproc-per-node 2 \
+#       -m megatron_speech.training.train --config configs/qwen3_asr/finetune_librispeech.yaml
+model:
+  type: speech_llm
+  hf_checkpoint: Qwen/Qwen3-ASR-1.7B-hf
+  encoder: {type: qwen3_asr}
+  projector: {type: mlp}
+
+data:
+  train_shar_dirs: [data/librispeech/shar/train-clean-100]
+  valid_shar_dirs: [data/librispeech/shar/dev-clean]
+  language: English
+  token_bucketing_config:
+    max_tokens_per_batch: 2048
+    max_tokens_per_example: 1024
+    # Each data worker reads this many utterances with their audio before the first row.
+    buffer_size: 2000
+
+megatron:
+  tensor-model-parallel-size: 1
+  global-batch-size: 16
+  # The loss on dev-clean is lowest at step 300 (0.0463) and is 0.0465 at step 500.
+  train-iters: 500
+  lr: 1.0e-6
+  min-lr: 1.0e-7
+  lr-decay-style: cosine
+  lr-warmup-iters: 100
+  weight-decay: 0.01
+  clip-grad: 1.0
+  bf16: true
+  use-distributed-optimizer: true
+  log-interval: 10
+  eval-interval: 100
+  eval-iters: 4

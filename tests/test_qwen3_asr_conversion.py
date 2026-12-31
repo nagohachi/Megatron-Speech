@@ -1,5 +1,6 @@
 import logging
 from dataclasses import fields
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -8,12 +9,13 @@ from megatron.bridge.models.hf_pretrained.causal_lm import PreTrainedCausalLM
 from megatron.core.models.mimo import MimoModel
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_region
+from megatron.core.utils import unwrap_model
 from transformers import Qwen3ASRConfig, Qwen3ASRForConditionalGeneration
 
 from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoderInputs
 from megatron_speech.conversion.bridge import MappingBridge
-from megatron_speech.conversion.qwen3_asr import build_qwen3_asr_mappings
-from megatron_speech.models.speech_llm import AUDIO_MODALITY, ENCODER_NAME, build_speech_llm
+from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
+from megatron_speech.models.speech_llm import AUDIO_MODALITY, ENCODER_NAME, SpeechLLMBuilder
 from tests.hf_audio_inputs import build_hf_audio_inputs
 from tests.hf_reference import (
     check_export_restores_hf_weights,
@@ -55,7 +57,7 @@ SEQUENCE_LENGTH = 16
 PREPROCESSOR_CONFIG = '{"feature_size": 32}'
 # Mel frames of the utterances: 33 encoder frames in two attention windows (26 and 7), and 5.
 MEL_LENGTHS = [250, 37]
-BRIDGE = MappingBridge(build_qwen3_asr_mappings())
+BRIDGE = MappingBridge(Qwen3ASRConfigReader(HF_CONFIG).build_mappings())
 
 
 @pytest.fixture(name="hf_dir")
@@ -78,11 +80,15 @@ def build_reference(hf_dir: Path) -> Qwen3ASRForConditionalGeneration:
 
 @pytest.fixture(name="model")
 def build_model(hf_dir: Path, dtype: torch.dtype, tensor_parallel_size: int) -> MimoModel:
-    """Build the speech LLM in ``dtype`` and load the Hugging Face weights into it."""
+    """Build the speech LLM in ``dtype`` as training does, with the Hugging Face weights."""
     config = build_speech_llm_config(HF_CONFIG, dtype, tensor_parallel_size)
-    model = build_speech_llm(config, ProcessGroupCollection.use_mpu_process_groups()).cuda()
-    BRIDGE.load_weights_hf_to_megatron(PreTrainedCausalLM.from_pretrained(hf_dir), [model])
-    return model
+    config.pre_wrap_hooks.append(
+        partial(BRIDGE.load_weights_hf_to_megatron, PreTrainedCausalLM.from_pretrained(hf_dir))
+    )
+    [model] = SpeechLLMBuilder(config).build_distributed_models(
+        ProcessGroupCollection.use_mpu_process_groups(), wrap_with_ddp=False
+    )
+    return unwrap_model(model)
 
 
 @pytest.fixture(name="saved_dir")
@@ -157,7 +163,7 @@ def test_audio_features_match_hf(
     tensor_parallel_size: int,
 ) -> None:
     """Check that the encoder and the projector give Hugging Face's audio features."""
-    encoder_config = build_speech_llm_config(HF_CONFIG, dtype, tensor_parallel_size).encoder
+    encoder_config = build_speech_llm_config(HF_CONFIG, dtype, tensor_parallel_size).encoder_config
     torch.manual_seed(1)
     mels = [torch.randn(encoder_config.num_mel_bins, length) for length in MEL_LENGTHS]
     encoder_inputs = Qwen3ASREncoderInputs.build(mels, encoder_config).to("cuda")

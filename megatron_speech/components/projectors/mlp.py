@@ -8,6 +8,7 @@ from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_regi
 from megatron.core.transformer import MegatronModule, TransformerConfig
 
 from megatron_speech.components.activations import ACTIVATIONS
+from megatron_speech.components.containers import ShardedModuleList
 from megatron_speech.components.transformer_config import build_component_transformer_config
 
 
@@ -111,7 +112,7 @@ class MLPProjector(MegatronModule):
         super().__init__(config=config)
         self.activation_func = ACTIVATIONS[projector_config.activation]
         tp_group = pg_collection.tp if pg_collection is not None else None
-        self.layers = torch.nn.ModuleList(
+        self.layers = ShardedModuleList(
             build_layer(index, in_features, out_features)
             for index, (in_features, out_features) in enumerate(pairwise(list_feature_sizes()))
         )
