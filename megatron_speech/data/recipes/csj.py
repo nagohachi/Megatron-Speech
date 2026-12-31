@@ -11,8 +11,7 @@ from lhotse.cut import Cut
 
 from megatron_speech.data.recipes.base import CorpusRecipe
 
-# The talks of the evaluation sets, and the talks that are left out of the training data because
-# their speaker is in eval2, as Kaldi and ESPnet divide CSJ.
+# The talks of the evaluation sets, as Kaldi's and ESPnet's recipes divide CSJ.
 EVAL_TALKS = {
     "eval1": [
         "A01M0097",
@@ -51,7 +50,9 @@ EVAL_TALKS = {
         "S01F0105",
     ],
 }
-EXCLUDED_TALKS = ["D01M0019", "D02M0028", "D03M0017", "D04M0056", "R00M0187", "S05M0613"]
+# The talks by a speaker of eval2, which are left out of the training. Kaldi's and ESPnet's recipes
+# also list four dialogues of the speaker, but no dialogue is in the training.
+EXCLUDED_TALKS = ["R00M0187", "S05M0613"]
 # The limits in milliseconds with which ESPnet's recipe joins inter-pausal units into utterances.
 MAX_PAUSE_MS = 500
 MAX_JOINED_MS = 10000
