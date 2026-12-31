@@ -80,17 +80,17 @@ class RecordingStreamsReader:
             If a supervision of ``text_channel`` has no word alignment, or if the recording has
             another number of channels than ``channel_stream_names``.
         """
-        channel_streams = read_codec_streams(cut, self.channel_stream_names).streams
+        channel_streams = read_codec_streams(cut, self.channel_stream_names)
         if self.split_codebooks:
             audio_streams = {
                 f"{name}_{codebook}": FrameStream(
                     stream.values[:, codebook], stream.present_frame_mask, stream.target_frame_mask
                 )
-                for name, stream in channel_streams.items()
+                for name, stream in channel_streams.streams.items()
                 for codebook in range(stream.values.size(1))
             }
         else:
-            audio_streams = channel_streams
+            audio_streams = channel_streams.streams
         timed_tokens = []
         for supervision in cut.supervisions:
             if supervision.channel != self.text_channel:
@@ -105,10 +105,9 @@ class RecordingStreamsReader:
                 for word in supervision.alignment["word"]
                 if word.start >= cut.start
             ]
-        num_frames = next(iter(audio_streams.values())).values.size(0)
-        all_frames_mask = torch.ones(num_frames, dtype=torch.bool)
+        all_frames_mask = torch.ones(channel_streams.num_frames, dtype=torch.bool)
         text_stream = FrameStream(
-            self.text_stream_builder.build(timed_tokens, num_frames),
+            self.text_stream_builder.build(timed_tokens, channel_streams.num_frames),
             all_frames_mask,
             all_frames_mask,
         )
