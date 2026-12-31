@@ -19,7 +19,8 @@ from transformers import Qwen3ASRForConditionalGeneration
 
 from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoderConfig
 from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMel
-from megatron_speech.data.provider import AudioTextDatasetsProvider
+from megatron_speech.data.dataset import AudioTextDataset
+from megatron_speech.data.provider import PackedRowDatasetsProvider
 from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
 from megatron_speech.models.speech_llm import SpeechLLMConfig
 from megatron_speech.training.config import ConfigDict
@@ -138,8 +139,10 @@ def run_hf_model(model: torch.nn.Module, run_config: ConfigDict) -> float:
     example_builder = Qwen3ASRExampleBuilder(
         recipe.processor, log_mel_config, encoder_config, recipe.language, recipe.force_language
     )
-    provider = AudioTextDatasetsProvider(
-        recipe.data_config, example_builder, 1, num_microbatches_per_evaluation=1
+    provider = PackedRowDatasetsProvider(
+        recipe.data_config,
+        AudioTextDataset(example_builder, pad_to_multiple=1),
+        num_microbatches_per_evaluation=1,
     )
     log_mel = Qwen3ASRLogMel(log_mel_config)
     summed_loss, num_target_tokens = 0.0, 0.0

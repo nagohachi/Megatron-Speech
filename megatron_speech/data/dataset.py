@@ -48,8 +48,9 @@ def read_transcript(cut: Cut) -> str:
 class PackedRowDataset(torch.utils.data.Dataset, ABC):
     """Base class of the datasets that turn the examples of a micro-batch into one packed row.
 
-    A dataset is indexed by the cuts of the examples of a micro-batch (``CutSet``), as lhotse's
-    samplers choose them from the cuts that ``split_into_examples`` returns.
+    ``PackedRowDatasetsProvider`` reads the Shar shards with one of these datasets. A dataset is
+    indexed by the cuts of the examples of a micro-batch (``CutSet``), as lhotse's samplers
+    choose them from the cuts that ``split_into_examples`` returns.
     """
 
     def __init__(self, pad_to_multiple: int) -> None:

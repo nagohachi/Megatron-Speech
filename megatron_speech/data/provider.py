@@ -11,15 +11,14 @@ from megatron.core import parallel_state
 from megatron.training import get_train_state
 from torch.utils.data import DataLoader
 
-from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
-from megatron_speech.data.packing import PackedAudioTextBatch
+from megatron_speech.data.dataset import PackedBatch, PackedRowDataset
 from megatron_speech.data.sampling import TokenBucketingConfig, build_token_bucketing_sampler
 from megatron_speech.training.config import ConfigDict
 
 
 @dataclass
-class AudioTextDataConfig:
-    """Settings of the training and validation data of a speech LLM, read by the provider."""
+class SharDataConfig:
+    """Settings of the Shar shards of the training and validation data, read by the provider."""
 
     # Directories of lhotse Shar shards.
     train_shar_dirs: list[Path]
@@ -87,18 +86,18 @@ class AudioTextDataConfig:
         return cls(**section)
 
 
-def _list_shar_fields(shar_dirs: list[Path]) -> dict[str, list[Path]]:
-    """Return the cut and the recording files of the Shar shards in ``shar_dirs``, by field."""
-    fields = {"cuts": [], "recording": []}
+def _list_shar_fields(shar_dirs: list[Path], shar_field: str) -> dict[str, list[Path]]:
+    """Return the cut files and the files of ``shar_field`` of the Shar shards, by field."""
+    fields = {"cuts": [], shar_field: []}
     for shar_dir in shar_dirs:
         fields["cuts"] += sorted(shar_dir.glob("cuts.*.jsonl.gz"))
-        fields["recording"] += sorted(shar_dir.glob("recording.*.tar"))
+        fields[shar_field] += sorted(shar_dir.glob(f"{shar_field}.*.tar"))
     if not fields["cuts"]:
         raise ValueError(f"no Shar shards in {[str(shar_dir) for shar_dir in shar_dirs]}")
     return fields
 
 
-class AudioTextDatasetsProvider:
+class PackedRowDatasetsProvider:
     """Provider of the micro-batches that Megatron's training loop is given on every rank.
 
     It is passed to ``megatron.training.pretrain`` for ``--dataloader-type external``. Data
@@ -111,9 +110,8 @@ class AudioTextDatasetsProvider:
 
     def __init__(
         self,
-        data_config: AudioTextDataConfig,
-        example_builder: AudioTextExampleBuilder,
-        pad_to_multiple: int,
+        data_config: SharDataConfig,
+        dataset: PackedRowDataset,
         num_microbatches_per_evaluation: int,
     ) -> None:
         """Keep the settings; the loaders are built when the provider is called.
@@ -122,25 +120,20 @@ class AudioTextDatasetsProvider:
         ----------
         data_config
             Shar directories of the training and the validation, and the micro-batch settings.
-        example_builder
-            Builder of the examples of the utterances in the prompt format of the model.
-        pad_to_multiple
-            Multiple that each utterance is padded to in a packed row, as
-            ``PackedAudioTextBatch.build`` takes it for sequence and context parallelism.
+        dataset
+            Dataset that splits the cuts of the shards into examples and packs the examples of a
+            micro-batch, for training and validation.
         num_microbatches_per_evaluation
             Micro-batches of one evaluation on each data parallel rank: ``--eval-iters`` times
             the micro-batches of an evaluation step. Without validation data, it is not used.
         """
-        if pad_to_multiple < 1:
-            raise ValueError(f"pad_to_multiple must be at least 1, got {pad_to_multiple}")
         if data_config.valid_shar_dirs and num_microbatches_per_evaluation < 1:
             raise ValueError(
                 "num_microbatches_per_evaluation must be at least 1 with validation data, got "
                 f"{num_microbatches_per_evaluation}"
             )
         self.data_config = data_config
-        self.example_builder = example_builder
-        self.pad_to_multiple = pad_to_multiple
+        self.dataset = dataset
         self.num_microbatches_per_evaluation = num_microbatches_per_evaluation
 
     def build_train_loader(
@@ -163,7 +156,7 @@ class AudioTextDatasetsProvider:
         num_consumed_rows
             Number of rows that all ranks were trained on before this run, 0 for a new training.
             With it, a resumed training reads the data in a new order, instead of training again
-            on the utterances that it started with.
+            on the examples that it started with.
 
         Returns
         -------
@@ -176,23 +169,26 @@ class AudioTextDatasetsProvider:
             f"{self.data_config.token_bucketing_config.seed} {num_consumed_rows}"
         ).getrandbits(31)
         token_bucketing_config = replace(self.data_config.token_bucketing_config, seed=seed)
-        fields = _list_shar_fields(self.data_config.train_shar_dirs)
-        dataset = AudioTextDataset(self.example_builder, self.pad_to_multiple)
+        fields = _list_shar_fields(self.data_config.train_shar_dirs, self.dataset.shar_field)
         sampler = build_token_bucketing_sampler(
-            # "randomized" takes the seed that make_worker_init_fn gives each worker.
-            CutSet.from_shar(fields=fields, shuffle_shards=True, seed="randomized").repeat(),
-            dataset.calc_num_tokens,
+            self.dataset.split_into_examples(
+                # "randomized" takes the seed that make_worker_init_fn gives each worker.
+                CutSet.from_shar(fields=fields, shuffle_shards=True, seed="randomized").repeat()
+            ),
+            self.dataset.calc_num_tokens,
             token_bucketing_config,
             rank=0,
             world_size=1,
-            cuts_for_bins_estimate=CutSet.from_shar(
-                fields={"cuts": fields["cuts"]},
-                shuffle_shards=True,
-                seed=token_bucketing_config.seed,
+            cuts_for_bins_estimate=self.dataset.split_into_examples(
+                CutSet.from_shar(
+                    fields={"cuts": fields["cuts"]},
+                    shuffle_shards=True,
+                    seed=token_bucketing_config.seed,
+                )
             ),
         )
         return DataLoader(
-            IterableDatasetWrapper(dataset, sampler),
+            IterableDatasetWrapper(self.dataset, sampler),
             batch_size=None,
             num_workers=self.data_config.num_workers,
             worker_init_fn=make_worker_init_fn(
@@ -209,23 +205,22 @@ class AudioTextDatasetsProvider:
         are divided among the ranks.
         """
         token_bucketing_config = replace(self.data_config.token_bucketing_config, shuffle=False)
-        fields = _list_shar_fields(self.data_config.valid_shar_dirs)
-        dataset = AudioTextDataset(self.example_builder, self.pad_to_multiple)
+        fields = _list_shar_fields(self.data_config.valid_shar_dirs, self.dataset.shar_field)
         sampler = build_token_bucketing_sampler(
-            CutSet.from_shar(fields=fields),
-            dataset.calc_num_tokens,
+            self.dataset.split_into_examples(CutSet.from_shar(fields=fields)),
+            self.dataset.calc_num_tokens,
             token_bucketing_config,
             rank=data_parallel_rank,
             world_size=data_parallel_size,
-            cuts_for_bins_estimate=CutSet.from_shar(fields={"cuts": fields["cuts"]}),
+            cuts_for_bins_estimate=self.dataset.split_into_examples(
+                CutSet.from_shar(fields={"cuts": fields["cuts"]})
+            ),
         )
         return DataLoader(
-            dataset, sampler=sampler, batch_size=None, num_workers=self.data_config.num_workers
+            self.dataset, sampler=sampler, batch_size=None, num_workers=self.data_config.num_workers
         )
 
-    def iterate_evaluations(
-        self, loader: Iterable[PackedAudioTextBatch]
-    ) -> Iterator[PackedAudioTextBatch]:
+    def iterate_evaluations(self, loader: Iterable[PackedBatch]) -> Iterator[PackedBatch]:
         """Yield the validation micro-batches of ``loader``, the same ones at every evaluation.
 
         An evaluation takes ``num_microbatches_per_evaluation`` micro-batches; when ``loader``
@@ -244,11 +239,11 @@ class AudioTextDatasetsProvider:
 
     def __call__(
         self, train_valid_test_num_samples: tuple[int, int | None, int]
-    ) -> tuple[Iterator[PackedAudioTextBatch], Iterator[PackedAudioTextBatch] | None, None]:
+    ) -> tuple[Iterator[PackedBatch], Iterator[PackedBatch] | None, None]:
         """Build the train and validation iterators of this rank, when Megatron starts training.
 
         ``train_valid_test_num_samples`` is not used: the train micro-batches have no end, and
-        the number of validation micro-batches depends on the lengths of the utterances.
+        the number of validation micro-batches depends on the lengths of the examples.
 
         Returns
         -------

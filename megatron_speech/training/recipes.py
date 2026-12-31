@@ -36,7 +36,8 @@ from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMelConfig
 from megatron_speech.conversion.bridge import MappingBridge
 from megatron_speech.conversion.peft_adapter import PeftAdapterConverter
 from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
-from megatron_speech.data.provider import AudioTextDataConfig, AudioTextDatasetsProvider
+from megatron_speech.data.dataset import AudioTextDataset
+from megatron_speech.data.provider import PackedRowDatasetsProvider, SharDataConfig
 from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
 from megatron_speech.models.speech_llm import SpeechLLMConfig, apply_component_lora
 from megatron_speech.training.config import ConfigDict, RunConfigLoader
@@ -190,7 +191,7 @@ class SpeechLLMRecipe(Recipe):
       config writes under ``model`` and ``megatron`` replace those of the checkpoint.
     - Weights: read from the checkpoint each time the model is built, and A and B of LoRA from
       the PEFT adapter of ``model.lora_adapter``, if it is set.
-    - Data: lhotse Shar shards, packed into rows by ``AudioTextDatasetsProvider``.
+    - Data: lhotse Shar shards, packed into rows by ``PackedRowDatasetsProvider``.
     """
 
     # Settings that the run config can write under ``model``.
@@ -221,7 +222,7 @@ class SpeechLLMRecipe(Recipe):
             When ``model`` has an unknown setting, when ``model.hf_checkpoint`` is missing or is no
             Qwen3-ASR, when a component has another type than the checkpoint's, when
             ``data.language`` is missing, when ``data.force_language`` is no bool, or when
-            ``AudioTextDataConfig`` rejects the other settings of ``data``, or when
+            ``SharDataConfig`` rejects the other settings of ``data``, or when
             ``model.lora_adapter`` is set without ``model.lora`` or is not the directory of a PEFT
             adapter.
         """
@@ -286,7 +287,7 @@ class SpeechLLMRecipe(Recipe):
             raise ValueError(
                 f"data.force_language must be true or false, got {self.force_language!r}"
             )
-        self.data_config = AudioTextDataConfig.build(data_section)
+        self.data_config = SharDataConfig.build(data_section)
         self.processor = AutoProcessor.from_pretrained(self.hf_checkpoint)
 
     def build_megatron_arg_dict(self) -> ConfigDict:
@@ -353,7 +354,7 @@ class SpeechLLMRecipe(Recipe):
             }
         )
 
-    def get_datasets_provider(self) -> AudioTextDatasetsProvider:
+    def get_datasets_provider(self) -> PackedRowDatasetsProvider:
         """Return the provider of the packed rows of the Shar shards that ``data`` names."""
         run_config = get_run_config()
         transformer_config = run_config.model.transformer
@@ -361,20 +362,23 @@ class SpeechLLMRecipe(Recipe):
         num_rows_per_evaluation_step = (
             validation_config.eval_global_batch_size // run_config.get_batch_parallel_size()
         )
-        return AudioTextDatasetsProvider(
+        return PackedRowDatasetsProvider(
             self.data_config,
-            Qwen3ASRExampleBuilder(
-                self.processor,
-                self.build_log_mel_config(),
-                run_config.model.encoder_config,
-                self.language,
-                self.force_language,
-            ),
-            # With sequence parallelism, each packed row is split over the tensor parallel ranks.
-            pad_to_multiple=(
-                transformer_config.tensor_model_parallel_size
-                if transformer_config.sequence_parallel
-                else 1
+            AudioTextDataset(
+                Qwen3ASRExampleBuilder(
+                    self.processor,
+                    self.build_log_mel_config(),
+                    run_config.model.encoder_config,
+                    self.language,
+                    self.force_language,
+                ),
+                # With sequence parallelism, each packed row is split over the tensor parallel
+                # ranks.
+                pad_to_multiple=(
+                    transformer_config.tensor_model_parallel_size
+                    if transformer_config.sequence_parallel
+                    else 1
+                ),
             ),
             num_microbatches_per_evaluation=(
                 validation_config.eval_iters * num_rows_per_evaluation_step

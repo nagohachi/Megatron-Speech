@@ -13,7 +13,7 @@ from megatron.training.state import TrainState
 
 from megatron_speech.data.dataset import AudioTextDataset, AudioTextExampleBuilder
 from megatron_speech.data.packing import AudioTextExample, PackedAudioTextBatch
-from megatron_speech.data.provider import AudioTextDataConfig, AudioTextDatasetsProvider
+from megatron_speech.data.provider import PackedRowDatasetsProvider, SharDataConfig
 from megatron_speech.data.sampling import TokenBucketingConfig
 from tests.noise_shar import write_noise_shar
 
@@ -96,22 +96,20 @@ def test_other_sampling_rate_is_resampled(cuts: CutSet) -> None:
 
 
 @pytest.fixture(name="provider", scope="module")
-def build_provider(shar_dir: Path) -> AudioTextDatasetsProvider:
+def build_provider(shar_dir: Path) -> PackedRowDatasetsProvider:
     """Build the provider of the shards for training and validation, with 2 workers."""
-    data_config = AudioTextDataConfig(
+    data_config = SharDataConfig(
         train_shar_dirs=[shar_dir],
         valid_shar_dirs=[shar_dir],
         token_bucketing_config=TOKEN_BUCKETING_CONFIG,
         num_workers=2,
     )
-    return AudioTextDatasetsProvider(
-        data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, num_microbatches_per_evaluation=3
-    )
+    return PackedRowDatasetsProvider(data_config, DATASET, num_microbatches_per_evaluation=3)
 
 
 @pytest.fixture(name="train_batches_of_ranks", scope="module")
 def build_train_batches_of_ranks(
-    provider: AudioTextDatasetsProvider,
+    provider: PackedRowDatasetsProvider,
 ) -> list[list[PackedAudioTextBatch]]:
     """Load the first train micro-batches of two data parallel ranks; return them by rank.
 
@@ -129,7 +127,7 @@ def build_train_batches_of_ranks(
 
 @pytest.fixture(name="valid_batches_of_ranks", scope="module")
 def build_valid_batches_of_ranks(
-    provider: AudioTextDatasetsProvider,
+    provider: PackedRowDatasetsProvider,
 ) -> list[list[PackedAudioTextBatch]]:
     """Load one pass of the validation micro-batches of two data parallel ranks, by rank."""
     return [list(provider.build_valid_loader(rank, 2)) for rank in range(2)]
@@ -164,7 +162,7 @@ def test_train_ranks_read_in_different_orders(
 
 def test_train_loaders_of_one_rank_give_same_batches(
     train_batches_of_ranks: list[list[PackedAudioTextBatch]],
-    provider: AudioTextDatasetsProvider,
+    provider: PackedRowDatasetsProvider,
 ) -> None:
     """Check that another train loader of rank 0, as on another tensor parallel rank, agrees."""
     batches = islice(provider.build_train_loader(0, 2, 0), NUM_TRAIN_BATCHES)
@@ -181,10 +179,10 @@ def test_every_resumed_training_reads_in_new_order(tmp_path: Path) -> None:
     """
     num_workers = 2
     shar_dir = write_noise_shar(tmp_path, [8000 + 97 * i for i in range(280)], SAMPLING_RATE)
-    data_config = AudioTextDataConfig(
+    data_config = SharDataConfig(
         [shar_dir], replace(TOKEN_BUCKETING_CONFIG, shuffle=False), num_workers=num_workers
     )
-    provider = AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
+    provider = PackedRowDatasetsProvider(data_config, DATASET, 0)
     orders = []
     for num_consumed_rows in [0, 1, 100, 200, 100000]:
         for rank in range(2):
@@ -209,12 +207,12 @@ def test_valid_ranks_take_every_utterance_once(
     assert sorted(lengths) == UTTERANCE_LENGTHS
 
 
-def test_evaluations_take_same_batches(provider: AudioTextDatasetsProvider) -> None:
+def test_evaluations_take_same_batches(provider: PackedRowDatasetsProvider) -> None:
     """Check that each evaluation, also one longer than a pass, takes the same micro-batches."""
     loader = provider.build_valid_loader(0, 1)
     num_microbatches_per_evaluation = len(list(loader)) + 2
-    provider_of_long_evaluations = AudioTextDatasetsProvider(
-        provider.data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, num_microbatches_per_evaluation
+    provider_of_long_evaluations = PackedRowDatasetsProvider(
+        provider.data_config, DATASET, num_microbatches_per_evaluation
     )
     batches = list(
         islice(
@@ -230,39 +228,41 @@ def test_evaluations_take_same_batches(provider: AudioTextDatasetsProvider) -> N
         assert torch.equal(batch.input_ids, batch_of_first_evaluation.input_ids)
 
 
-def test_evaluations_reject_empty_data(provider: AudioTextDatasetsProvider) -> None:
+def test_evaluations_reject_empty_data(provider: PackedRowDatasetsProvider) -> None:
     """Check that validation data without micro-batches is rejected instead of read forever."""
     with pytest.raises(RuntimeError, match="no micro-batch"):
         next(provider.iterate_evaluations([]))
 
 
-@pytest.mark.parametrize(
-    ("setting", "value"), [("pad_to_multiple", 0), ("num_microbatches_per_evaluation", 0)]
-)
-def test_provider_rejects_impossible_settings(shar_dir: Path, setting: str, value: int) -> None:
-    """Check that an impossible padding or evaluation setting is rejected with its name."""
-    data_config = AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, [shar_dir])
-    settings = {"pad_to_multiple": PAD_TO_MULTIPLE, "num_microbatches_per_evaluation": 3}
-    with pytest.raises(ValueError, match=setting):
-        AudioTextDatasetsProvider(data_config, CharExampleBuilder(), **{**settings, setting: value})
+def test_dataset_rejects_impossible_padding() -> None:
+    """Check that a padding to a multiple of 0 is rejected with the name of the setting."""
+    with pytest.raises(ValueError, match="pad_to_multiple"):
+        AudioTextDataset(CharExampleBuilder(), pad_to_multiple=0)
+
+
+def test_provider_rejects_evaluations_without_micro_batches(shar_dir: Path) -> None:
+    """Check that validation data with evaluations of no micro-batches is rejected."""
+    data_config = SharDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, [shar_dir])
+    with pytest.raises(ValueError, match="num_microbatches_per_evaluation"):
+        PackedRowDatasetsProvider(data_config, DATASET, num_microbatches_per_evaluation=0)
 
 
 def test_provider_without_validation_data_needs_no_evaluations(shar_dir: Path) -> None:
     """Check that without validation data, no micro-batches of an evaluation are needed."""
-    data_config = AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG)
-    AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
+    data_config = SharDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG)
+    PackedRowDatasetsProvider(data_config, DATASET, 0)
 
 
 def test_data_config_rejects_no_workers(shar_dir: Path) -> None:
     """Check that training without workers, which would sample in the training process, fails."""
     with pytest.raises(ValueError, match="num_workers"):
-        AudioTextDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, num_workers=0)
+        SharDataConfig([shar_dir], TOKEN_BUCKETING_CONFIG, num_workers=0)
 
 
 def test_loader_rejects_directories_without_shards(tmp_path: Path) -> None:
     """Check that directories without Shar shards are rejected with their paths."""
-    data_config = AudioTextDataConfig([tmp_path], TOKEN_BUCKETING_CONFIG)
-    provider = AudioTextDatasetsProvider(data_config, CharExampleBuilder(), PAD_TO_MULTIPLE, 0)
+    data_config = SharDataConfig([tmp_path], TOKEN_BUCKETING_CONFIG)
+    provider = PackedRowDatasetsProvider(data_config, DATASET, 0)
     with pytest.raises(ValueError, match=re.escape(str(tmp_path))):
         provider.build_train_loader(0, 1, 0)
 
@@ -270,7 +270,7 @@ def test_loader_rejects_directories_without_shards(tmp_path: Path) -> None:
 @pytest.mark.gpu
 def test_tensor_parallel_ranks_get_same_batches(
     tensor_parallel_size: int,
-    provider: AudioTextDatasetsProvider,
+    provider: PackedRowDatasetsProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Check that the ranks of one data parallel group get the same train and valid batches."""
@@ -286,7 +286,7 @@ def test_tensor_parallel_ranks_get_same_batches(
 @pytest.mark.gpu
 def test_provider_resumes_from_train_state(
     tensor_parallel_size: int,
-    provider: AudioTextDatasetsProvider,
+    provider: PackedRowDatasetsProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Check that the train order follows the consumed rows of Megatron's train state."""

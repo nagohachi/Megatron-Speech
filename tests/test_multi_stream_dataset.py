@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -17,7 +19,9 @@ from megatron_speech.data.multi_stream import (
     PackedMultiStreamBatch,
 )
 from megatron_speech.data.multi_stream_dataset import WINDOW_FIELD, MultiStreamDataset
+from megatron_speech.data.provider import PackedRowDatasetsProvider, SharDataConfig
 from megatron_speech.data.recording_streams import RecordingStreamsReader
+from megatron_speech.data.sampling import TokenBucketingConfig
 from megatron_speech.data.text_stream import TextStreamBuilder
 
 FRAMES_PER_SECOND = 12.5
@@ -108,14 +112,20 @@ def build_recording_cut(index: int, num_frames: int) -> MonoCut:
     return cut.attach_tensor(CODEC_FIELD, codes.astype(np.int16))
 
 
-@pytest.fixture(name="recording_cuts", scope="module")
-def read_recording_cuts(tmp_path_factory: pytest.TempPathFactory) -> CutSet:
-    """Write the recordings as Shar shards with the codec output, and read them back lazily."""
+@pytest.fixture(name="shar_dir", scope="module")
+def write_codec_shar(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Write the recordings as Shar shards with the codec output; return their directory."""
     cuts = CutSet.from_cuts(
         build_recording_cut(index, num_frames) for index, num_frames in enumerate(RECORDING_LENGTHS)
     )
     shar_dir = tmp_path_factory.mktemp("codec_shar")
     cuts.to_shar(shar_dir, fields={CODEC_FIELD: "numpy"}, shard_size=2, include_cuts=True)
+    return shar_dir
+
+
+@pytest.fixture(name="recording_cuts", scope="module")
+def read_recording_cuts(shar_dir: Path) -> CutSet:
+    """Read the recordings of the shards back lazily, with the codec output."""
     return CutSet.from_shar(
         fields={
             "cuts": sorted(shar_dir.glob("cuts.*.jsonl.gz")),
@@ -189,3 +199,32 @@ def test_rejects_pad_to_multiple_below_one() -> None:
     windowing = RecordingWindowing(WINDOW_SPLITTER, StreamDelayer(STREAM_DELAYS, True), False)
     with pytest.raises(ValueError, match="pad_to_multiple must be at least 1"):
         MultiStreamDataset(READER, windowing, EXAMPLE_BUILDER, pad_to_multiple=0)
+
+
+@WITH_WINDOWINGS
+def test_provider_gives_every_window_once(shar_dir: Path, windowing: RecordingWindowing) -> None:
+    """Check that one pass of the validation micro-batches takes each window once.
+
+    The provider finds the windows from the cut files of the shards and reads them from the
+    codec output, so the packed rows hold the positions of every window.
+    """
+    dataset = MultiStreamDataset(READER, windowing, EXAMPLE_BUILDER, pad_to_multiple=1)
+    token_bucketing_config = TokenBucketingConfig(
+        max_tokens_per_batch=16, max_tokens_per_example=16, num_buckets=2, shuffle=False
+    )
+    provider = PackedRowDatasetsProvider(
+        SharDataConfig([shar_dir], token_bucketing_config, [shar_dir]),
+        dataset,
+        num_microbatches_per_evaluation=1,
+    )
+    segment_lengths = [
+        length
+        for batch in provider.build_valid_loader(0, 1)
+        for length in batch.cu_seqlens.diff().tolist()
+    ]
+    expected_lengths = [
+        windowing.count_window_frames(frames) - 1
+        for num_frames in RECORDING_LENGTHS
+        for frames in windowing.split(num_frames)
+    ]
+    assert sorted(segment_lengths) == sorted(expected_lengths)
