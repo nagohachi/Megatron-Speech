@@ -171,17 +171,19 @@ def test_leaves_out_words_before_cut() -> None:
     )
 
 
-@pytest.mark.parametrize("frames", [range(0, 8), range(8, 16), range(16, 20)])
+@pytest.mark.parametrize("frames", [range(0, 8), range(8, 12), range(12, 16), range(16, 20)])
 def test_reads_window_as_kyutai(frames: range) -> None:
     """Check that the text of a window is Kyutai's, and that its audio is that of the recording.
 
     The first word starts in the last frame of the first window and has a token more than fits
-    there, and the second starts in the first frame of the last window, so that the text of the
-    whole recording has other tokens at both ends of the windows.
+    there, and the last starts in the first frame of the last window, so that the text of the
+    whole recording has other tokens at both ends of the windows. The second window has only a
+    word without duration, which is dropped, and the third has no word.
     """
     cut = build_cut()
     words = [
         AlignmentItem("hello", CUT_START + 7.5 / FRAMES_PER_SECOND, 0.1),
+        AlignmentItem("hi", CUT_START + 10.5 / FRAMES_PER_SECOND, 0.0),
         AlignmentItem("there", CUT_START + 16.5 / FRAMES_PER_SECOND, 0.1),
     ]
     cut.supervisions[0].alignment = {"word": words}
@@ -189,12 +191,13 @@ def test_reads_window_as_kyutai(frames: range) -> None:
     window = reader.read(cut, frames)
     window_start_time = CUT_START + frames.start / FRAMES_PER_SECOND
     window_end_time = CUT_START + frames.stop / FRAMES_PER_SECOND
-    # Kyutai's InterleavedTokenizer takes the words that start in the window.
+    # Kyutai's InterleavedTokenizer takes the words that start in the window, and its Interleaver
+    # drops those without duration.
     expected_text = build_text_as_kyutai(
         [
             TimedTokens(WORD_TOKEN_IDS[word.symbol], word.start - window_start_time)
             for word in words
-            if window_start_time <= word.start < window_end_time
+            if window_start_time <= word.start < window_end_time and word.duration > 0
         ],
         len(frames),
     )
