@@ -131,6 +131,12 @@ def test_rejects_unknown_part(corpus_dir: Path) -> None:
         CSJRecipe().build_cuts(corpus_dir, ["eval1", "eval4"], 1)
 
 
+def test_rejects_corpus_without_evaluation_talk(corpus_dir: Path) -> None:
+    """Check that the talks that a part needs and the corpus lacks are in the error."""
+    with pytest.raises(FileNotFoundError, match=EVAL_TALKS["eval2"][0]):
+        CSJRecipe().build_cuts(corpus_dir, ["eval2"], 1)
+
+
 def test_normalizes_transcripts() -> None:
     """Check that letters become ASCII in training, and that case and punctuation do not count."""
     recipe = CSJRecipe()

@@ -174,6 +174,9 @@ class CSJRecipe(CorpusRecipe):
 
         def build_cuts_of_talks(talk_ids: list[str]) -> CutSet:
             """Build the cuts of the utterances of the talks, in the order of ``talk_ids``."""
+            missing_talks = [talk_id for talk_id in talk_ids if talk_id not in sdb_paths]
+            if missing_talks:
+                raise FileNotFoundError(f"no .sdb of the talks {missing_talks} in {corpus_dir}")
             sdb_paths_of_talks = [sdb_paths[talk_id] for talk_id in talk_ids]
             with ProcessPoolExecutor(num_jobs) as executor:
                 return CutSet.from_cuts(
