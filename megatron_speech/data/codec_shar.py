@@ -1,6 +1,5 @@
 import argparse
 import logging
-import shutil
 from pathlib import Path
 
 import torch
@@ -60,7 +59,8 @@ def main(argv: list[str] | None = None) -> None:
     """Convert the audio of Shar shards with a codec, into shards that hold its output instead.
 
     The shards keep their cuts and their numbers. In place of the audio, each cut has the array
-    ``[num_channels, num_frames, ...]`` of the codec in the field ``CODEC_FIELD``.
+    ``[num_channels, num_frames, ...]`` of the codec in the field ``CODEC_FIELD``, whose shape
+    the cut files hold.
     """
 
     def parse_args() -> argparse.Namespace:
@@ -113,14 +113,19 @@ def main(argv: list[str] | None = None) -> None:
             }
         )
         codec_path = args.output_dir / f"{CODEC_FIELD}.{shard_number}.tar"
+        codec_placeholders = {}
         with ArrayTarWriter(str(codec_path), shard_size=None) as writer:
             for cut in cuts:
                 codec_frames = encode_cut(cut).numpy()
-                writer.write(
-                    cut.id, codec_frames, Array("shar", "", "", shape=list(codec_frames.shape))
-                )
-        # The cuts come last, so that a shard with cuts is complete.
-        shutil.copyfile(cuts_path, args.output_dir / cuts_path.name)
+                codec_placeholders[cut.id] = Array("shar", "", "", shape=list(codec_frames.shape))
+                writer.write(cut.id, codec_frames, codec_placeholders[cut.id])
+        # As lhotse's Shar writer, the cuts hold the shape of the codec output, so that the
+        # frames of a recording are known from the cuts alone. The cuts come last, so that a
+        # shard with cuts is complete.
+        CutSet.from_cuts(
+            cut.with_custom(CODEC_FIELD, codec_placeholders[cut.id])
+            for cut in CutSet.from_file(cuts_path)
+        ).to_file(args.output_dir / cuts_path.name)
         logger.info("wrote %s", codec_path)
 
 

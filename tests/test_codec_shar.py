@@ -8,7 +8,7 @@ from lhotse import CutSet, Recording
 from moshi.models import MimiModel, loaders
 from safetensors.torch import save_file
 
-from megatron_speech.data.codec_shar import main, read_codec_streams
+from megatron_speech.data.codec_shar import CODEC_FIELD, main, read_codec_streams
 from megatron_speech.data.codecs import CODECS
 from megatron_speech.training.config import ConfigDict
 
@@ -107,6 +107,17 @@ def test_streams_hold_codes_of_each_channel(
             assert torch.equal(stream.values, reference_codes)
             assert stream.present_frame_mask.all()
             assert stream.target_frame_mask.all()
+
+
+def test_cuts_hold_shape_of_codec_output(config_path: Path, tmp_path: Path) -> None:
+    """Check that the cut files alone give the shape of the codec output of each recording."""
+    shar_dir = write_audio_shar(tmp_path, 2, 24000)
+    main(["--config", str(config_path), str(shar_dir), str(tmp_path / "codes")])
+    codes_dir = tmp_path / "codes"
+    cuts_only = CutSet.from_shar(fields={"cuts": sorted(codes_dir.glob("cuts.*.jsonl.gz"))})
+    for cut_only, codec_cut in zip(cuts_only, CutSet.from_shar(in_dir=codes_dir), strict=True):
+        shape = list(codec_cut.load_custom(CODEC_FIELD).shape)
+        assert getattr(cut_only, CODEC_FIELD).shape == shape
 
 
 def test_encodes_chunks_of_long_audio_independently(
