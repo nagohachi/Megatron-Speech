@@ -49,15 +49,21 @@ MEGATRON_BRIDGE_COMMIT=16595bbdc5242a8d27505b19f3ea32e8ae2ed428
 "$UV" pip install --no-deps \
     "megatron-bridge @ https://github.com/NVIDIA-NeMo/Megatron-Bridge/archive/$MEGATRON_BRIDGE_COMMIT.tar.gz"
 
+# The moshi package supplies the codec Mimi.
+# --no-deps: it requires older torch, numpy and huggingface-hub than the ones used here.
+"$UV" pip install --no-deps moshi==0.2.13
+
 python - <<'PY'
 from importlib.metadata import version
 import torch, transformer_engine, transformers, lhotse
 import megatron.core, megatron.training
 import megatron.bridge.models.conversion.param_mapping
+import moshi.models
 print("torch", torch.__version__)
 print("transformer_engine", transformer_engine.__version__)
 print("megatron.core", megatron.core.__version__)
 print("megatron.bridge", version("megatron-bridge"))
+print("moshi", version("moshi"))
 print("transformers", transformers.__version__)
 print("lhotse", lhotse.__version__)
 PY

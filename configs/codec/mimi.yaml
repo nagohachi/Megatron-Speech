@@ -1,0 +1,9 @@
+# Conversion of audio into the codes of Mimi, the codec of Moshi.
+#
+#   CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.data.codec_shar \
+#       --config configs/codec/mimi.yaml <Shar directory> <output directory>
+data:
+  codec:
+    type: mimi
+    checkpoint_file: hf://kyutai/moshiko-pytorch-bf16/tokenizer-e351c8d8-checkpoint125.safetensors
+    num_codebooks: 8
