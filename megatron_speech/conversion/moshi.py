@@ -4,14 +4,9 @@ from megatron_speech.training.config import ConfigDict
 class MoshiConfigReader:
     """Reader of the config of a Kyutai checkpoint of Moshi, such as moshiko or J-Moshi.
 
-    The config is the ``LMModel`` settings of the checkpoint's ``config.json`` (for moshiko,
-    those of ``moshi.models.loaders._lm_kwargs``). The temporal transformer, Moshi's LLM that
-    reads one step of text and audio at a time, becomes a GPT of Megatron: SwiGLU, RMSNorm and
-    rotary positions without biases. Kyutai's rotary positions rotate the pairs of adjacent
-    features (interleaved), and Megatron's the pairs of features half a head apart; the
-    conversion of the weights reorders the rows of the queries and the keys to match. The
-    sequence is limited to Kyutai's ``context`` steps, the window of its attention, so that the
-    attention of every step reads all the steps before it, as Megatron's does.
+    It reads the ``LMModel`` settings of the checkpoint's ``config.json`` and builds the Megatron
+    arguments of the temporal transformer, Moshi's LLM that reads one step of text and audio at
+    a time.
     """
 
     def __init__(self, lm_config: ConfigDict) -> None:
@@ -82,6 +77,8 @@ class MoshiConfigReader:
             "disable-bias-linear": True,
             "position-embedding-type": "rope",
             "rotary-base": int(lm_config["max_period"]),
+            # Kyutai's attention reads the last context steps; in sequences of at most context
+            # steps, it reads all the steps before, as Megatron's does.
             "max-position-embeddings": lm_config["context"],
             "vocab-size": lm_config["text_card"] + 1,
             "untie-embeddings-and-output-weights": True,
