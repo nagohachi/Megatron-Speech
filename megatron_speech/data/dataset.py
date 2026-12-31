@@ -53,6 +53,12 @@ class PackedRowDataset(torch.utils.data.Dataset, ABC):
     choose them from the cuts that ``split_into_examples`` returns.
     """
 
+    def __init__(self, pad_to_multiple: int) -> None:
+        """Keep the multiple that each example is padded to in a packed row."""
+        if pad_to_multiple < 1:
+            raise ValueError(f"pad_to_multiple must be at least 1, got {pad_to_multiple}")
+        self.pad_to_multiple = pad_to_multiple
+
     @property
     @abstractmethod
     def shar_field(self) -> str:
@@ -88,10 +94,8 @@ class AudioTextDataset(PackedRowDataset):
 
     def __init__(self, example_builder: AudioTextExampleBuilder, pad_to_multiple: int) -> None:
         """Keep the builder of the examples and the ``pad_to_multiple`` of their packing."""
-        if pad_to_multiple < 1:
-            raise ValueError(f"pad_to_multiple must be at least 1, got {pad_to_multiple}")
+        super().__init__(pad_to_multiple)
         self.example_builder = example_builder
-        self.pad_to_multiple = pad_to_multiple
 
     def __getitem__(self, cuts: CutSet) -> PackedAudioTextBatch:
         """Load the audio and the transcripts of ``cuts`` and pack their examples into one row."""

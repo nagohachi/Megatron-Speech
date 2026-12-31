@@ -48,12 +48,10 @@ class MultiStreamDataset(PackedRowDataset):
             Multiple that each window is padded to in a packed row, as
             ``PackedMultiStreamBatch.build`` takes it.
         """
-        if pad_to_multiple < 1:
-            raise ValueError(f"pad_to_multiple must be at least 1, got {pad_to_multiple}")
+        super().__init__(pad_to_multiple)
         self.reader = reader
         self.windowing = windowing
         self.example_builder = example_builder
-        self.pad_to_multiple = pad_to_multiple
 
     def split_into_examples(self, cuts: CutSet) -> CutSet:
         """Return the window cuts of the recordings of ``cuts``, lazily, recording by recording.
