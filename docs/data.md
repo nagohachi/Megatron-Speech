@@ -6,7 +6,7 @@
 apptainer/run.sh python -m megatron_speech.data.shar <recipe> <コーパスのディレクトリ> <出力先> --parts <part>...
 ```
 
-part は、コーパスを学習用や評価用などに分けた部分で、名前はコーパスの配布元が付けたもの（LibriSpeech の `train-clean-100`、`dev-clean` など）を使う。
+part は、コーパスを学習用や評価用などに分けた部分で、名前はコーパスの配布元が付けたもの（LibriSpeech の `train-clean-100`、`dev-clean` など）を使う。[日本語話し言葉コーパス（CSJ）](https://clrd.ninjal.ac.jp/csj/)では、[ESPnet の recipe](https://github.com/espnet/espnet/tree/master/egs2/csj/asr1) が付けた名前（`train_nodev`、`train_dev`、`eval1`、`eval2`、`eval3`）を使う。
 
 ## 出力の形
 
