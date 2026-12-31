@@ -124,6 +124,20 @@ def test_codebooks_are_streams() -> None:
             assert stream.target_frame_mask.all()
 
 
+def test_pads_text_without_words_of_text_channel() -> None:
+    """Check that the text is padding at every frame when the text channel has no supervision.
+
+    A window of a dialogue in which the model's speaker does not speak gives such a cut.
+    """
+    cut = build_cut()
+    cut.supervisions = [cut.supervisions[1]]
+    streams = build_reader(split_codebooks=False, text_channel=0).read(cut)
+    expected_text = torch.full((NUM_FRAMES,), TEXT_STREAM_BUILDER.padding_id)
+    torch.testing.assert_close(
+        streams.streams[TEXT_STREAM_NAME].values, expected_text, rtol=0, atol=0
+    )
+
+
 def test_rejects_supervision_without_words() -> None:
     """Check that a supervision of the text channel without a word alignment is an error."""
     cut = build_cut()
