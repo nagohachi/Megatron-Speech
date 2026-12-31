@@ -82,37 +82,6 @@ def build_reference() -> ReferenceTransformer:
     return reference
 
 
-def build_gpt_model(dtype: torch.dtype, tensor_parallel_size: int) -> GPTModel:
-    """Build Megatron's GPT from the arguments of ``MoshiConfigReader``, as training parses them."""
-    megatron_args = {
-        **MoshiConfigReader(LM_CONFIG).build_megatron_args(),
-        "tensor-model-parallel-size": tensor_parallel_size,
-        "bf16": dtype == torch.bfloat16,
-        "hidden-dropout": 0.0,
-        "attention-dropout": 0.0,
-        "micro-batch-size": 1,
-        "seq-length": NUM_STEPS,
-        # The weight gradients go to .grad, without Megatron's data parallel wrapper.
-        "no-gradient-accumulation-fusion": True,
-    }
-    with patch.object(sys, "argv", [sys.argv[0], *build_megatron_argv(megatron_args)]):
-        args = parse_args()
-    validate_args(args)
-    args.padded_vocab_size = args.vocab_size
-    llm_config = gpt_config_from_args(args)
-    return GPTModel(
-        config=llm_config.transformer,
-        transformer_layer_spec=default_layer_spec(llm_config, vp_stage=None),
-        vocab_size=args.padded_vocab_size,
-        max_sequence_length=llm_config.seq_length,
-        share_embeddings_and_output_weights=llm_config.share_embeddings_and_output_weights,
-        position_embedding_type=llm_config.position_embedding_type,
-        rotary_percent=llm_config.rotary_percent,
-        rotary_base=llm_config.rotary_base,
-        pg_collection=ProcessGroupCollection.use_mpu_process_groups(),
-    ).cuda()
-
-
 def list_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """List the part of each reference tensor that this rank holds, by the names of the GPT.
 
@@ -162,11 +131,40 @@ def list_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
 
 
 @pytest.fixture(name="gpt_model")
-def load_reference_weights_into_gpt(
+def build_gpt_model(
     reference: ReferenceTransformer, dtype: torch.dtype, tensor_parallel_size: int
 ) -> GPTModel:
-    """Build the GPT with this rank's part of the reference weights in its decoder."""
-    gpt_model = build_gpt_model(dtype, tensor_parallel_size)
+    """Build the GPT with this rank's part of the reference weights in its decoder.
+
+    The GPT is built from the arguments of ``MoshiConfigReader``, parsed as in training.
+    """
+    megatron_args = {
+        **MoshiConfigReader(LM_CONFIG).build_megatron_args(),
+        "tensor-model-parallel-size": tensor_parallel_size,
+        "bf16": dtype == torch.bfloat16,
+        "hidden-dropout": 0.0,
+        "attention-dropout": 0.0,
+        "micro-batch-size": 1,
+        "seq-length": NUM_STEPS,
+        # The weight gradients go to .grad, without Megatron's data parallel wrapper.
+        "no-gradient-accumulation-fusion": True,
+    }
+    with patch.object(sys, "argv", [sys.argv[0], *build_megatron_argv(megatron_args)]):
+        args = parse_args()
+    validate_args(args)
+    args.padded_vocab_size = args.vocab_size
+    llm_config = gpt_config_from_args(args)
+    gpt_model = GPTModel(
+        config=llm_config.transformer,
+        transformer_layer_spec=default_layer_spec(llm_config, vp_stage=None),
+        vocab_size=args.padded_vocab_size,
+        max_sequence_length=llm_config.seq_length,
+        share_embeddings_and_output_weights=llm_config.share_embeddings_and_output_weights,
+        position_embedding_type=llm_config.position_embedding_type,
+        rotary_percent=llm_config.rotary_percent,
+        rotary_base=llm_config.rotary_base,
+        pg_collection=ProcessGroupCollection.use_mpu_process_groups(),
+    ).cuda()
     parameters = dict(gpt_model.named_parameters())
     shards = list_reference_shards(dict(reference.named_parameters()))
     assert {name for name in parameters if name.startswith("decoder.")} == shards.keys()
