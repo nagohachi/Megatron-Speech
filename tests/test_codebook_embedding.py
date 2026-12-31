@@ -1,4 +1,5 @@
 import logging
+import math
 
 import pytest
 import torch
@@ -41,8 +42,9 @@ def build_reference() -> ScaledEmbedding:
     return ScaledEmbedding(EMBEDDING_CONFIG.num_codes + 1, HIDDEN_SIZE, zero_idx=-1).cuda()
 
 
-def pad_rows(weight: torch.Tensor, num_rows: int) -> torch.Tensor:
-    """Return ``weight`` with rows of zeros below it, up to ``num_rows`` rows."""
+def pad_rows(weight: torch.Tensor, tensor_parallel_size: int) -> torch.Tensor:
+    """Return ``weight`` with rows of zeros below it, up to a multiple of the TP size."""
+    num_rows = math.ceil(weight.size(0) / tensor_parallel_size) * tensor_parallel_size
     return torch.cat([weight, weight.new_zeros(num_rows - weight.size(0), weight.size(1))])
 
 
@@ -56,9 +58,9 @@ def build_embedding(
         build_llm_config(dtype, tensor_parallel_size),
         ProcessGroupCollection.use_mpu_process_groups(),
     )
-    num_rows = embedding.embedding.num_embeddings
+    weight = dict(embedding.named_parameters())["embedding.weight"]
     with torch.no_grad():
-        embedding.embedding.weight.copy_(take_shard(pad_rows(reference.weight, num_rows), 0))
+        weight.copy_(take_shard(pad_rows(reference.weight, tensor_parallel_size), 0))
     return embedding
 
 
@@ -106,9 +108,9 @@ def test_gradients_match_kyutai(
     grad_output = torch.randn_like(expected)
     expected.backward(grad_output)
     output.backward(grad_output.to(dtype))
-    num_rows = embedding.embedding.num_embeddings
-    expected_grad = take_shard(pad_rows(reference.weight.grad, num_rows), 0)
-    error = calc_relative_error(embedding.embedding.weight.grad, expected_grad)
+    expected_grad = take_shard(pad_rows(reference.weight.grad, tensor_parallel_size), 0)
+    weight = dict(embedding.named_parameters())["embedding.weight"]
+    error = calc_relative_error(weight.grad, expected_grad)
     logger.info("%s, TP=%d: gradient max relative error %.2e", dtype, tensor_parallel_size, error)
     assert error < TOLERANCES[dtype]
 
