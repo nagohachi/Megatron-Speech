@@ -122,10 +122,11 @@ def build_shar(
     """Write the waveforms as Shar shards.
 
     The transcripts are those of ``hf_transcripts``, but that of the first waveform is
-    ``TRANSCRIPT``, so that a part of the words are errors.
+    ``TRANSCRIPT`` and that of the second one is Japanese, which has no spaces, so that a part of
+    the words and of the characters are errors.
     """
     data_dir = tmp_path_factory.mktemp("data")
-    transcripts = {**hf_transcripts, next(iter(waveforms)): TRANSCRIPT}
+    transcripts = hf_transcripts | dict(zip(waveforms, [TRANSCRIPT, "音声認識の例"], strict=False))
 
     def build_cut(name: str) -> Cut:
         """Build the cut of the waveform of ``name`` with its transcript."""
@@ -258,6 +259,10 @@ def test_wer_matches_edit_distance(output_dir: Path) -> None:
     assert 0 < num_errors < num_reference_words
     summary = json.loads((output_dir / "wer.json").read_text())
     assert summary["wer"] == num_errors / num_reference_words
+    assert summary["num_reference_words"] == num_reference_words
+    assert num_errors == sum(
+        summary[f"num_{error}"] for error in ["substitutions", "deletions", "insertions"]
+    )
 
 
 @pytest.mark.gpu
@@ -272,6 +277,10 @@ def test_cer_matches_edit_distance(output_dir: Path) -> None:
     assert 0 < num_errors < num_reference_characters
     summary = json.loads((output_dir / "wer.json").read_text())
     assert summary["cer"] == num_errors / num_reference_characters
+    assert summary["num_reference_characters"] == num_reference_characters
+    assert num_errors == sum(
+        summary[f"num_character_{error}"] for error in ["substitutions", "deletions", "insertions"]
+    )
 
 
 @pytest.mark.parametrize(
