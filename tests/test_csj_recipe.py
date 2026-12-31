@@ -97,7 +97,7 @@ def test_cuts_hold_audio_of_utterances(cuts_by_part: dict[str, CutSet]) -> None:
 
 
 def test_parts_hold_their_talks(cuts_by_part: dict[str, CutSet]) -> None:
-    """Check that the training parts divide one talk and that no part has the left-out talks."""
+    """Check that no part has the dialogue or the talk that is left out of the training."""
     talks_by_part = {
         part: {cut.recording_id for cut in cuts} for part, cuts in cuts_by_part.items()
     }
@@ -106,13 +106,16 @@ def test_parts_hold_their_talks(cuts_by_part: dict[str, CutSet]) -> None:
         "train_nodev": {"A01F0019"},
         "train_dev": {"A01F0019"},
     }
-    transcripts = [
-        cut.supervisions[0].text
+
+
+def test_train_dev_holds_first_utterances(cuts_by_part: dict[str, CutSet]) -> None:
+    """Check that train_dev has the first 2 utterances of the training and train_nodev the rest."""
+    transcripts_by_part = {
+        part: [cut.supervisions[0].text for cut in cuts_by_part[part]]
         for part in ["train_dev", "train_nodev"]
-        for cut in cuts_by_part[part]
-    ]
-    assert transcripts == [utterance["text"] for utterance in UTTERANCES]
-    assert len(cuts_by_part["train_dev"]) == 2
+    }
+    transcripts = [utterance["text"] for utterance in UTTERANCES]
+    assert transcripts_by_part == {"train_dev": transcripts[:2], "train_nodev": transcripts[2:]}
 
 
 def test_rejects_unknown_part(corpus_dir: Path) -> None:
