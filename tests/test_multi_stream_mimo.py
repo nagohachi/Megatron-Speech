@@ -27,6 +27,7 @@ from tests.small_multi_stream_config import (
     build_small_llm_config,
     build_small_mimo_config,
 )
+from tests.tensor_parallel_shard import take_shard
 
 pytestmark = [
     pytest.mark.gpu,
@@ -60,6 +61,9 @@ AUDIO_DECODER_POSITIONS = [1, 3, 5, 7, 9, 11, 13]
 # its VOCAB_SIZE input tokens. Under TP=2, the first rank holds some logits of other tokens and
 # the second only such logits.
 NUM_TEXT_OUTPUT_TOKENS = 60
+# With labels below NUM_TEXT_OUTPUT_TOKENS, the largest bf16 gradient error is 2.04e-02 (the
+# weight of layer 0's first RMSNorm, TP=2), and 1.96e-02 without leaving out any logit.
+OUTPUT_TOKEN_GRADIENT_TOLERANCES = {**TOLERANCES, torch.bfloat16: 3e-2}
 # Weights of the two losses in the total loss, different so that swapping them changes it.
 TEXT_LOSS_WEIGHT = 0.5
 AUDIO_LOSS_WEIGHT = 2.0
@@ -496,18 +500,14 @@ def test_rejects_context_parallelism(
         )
 
 
-def test_text_loss_leaves_out_logits_after_output_tokens(
-    transformer_config: TransformerConfig,
-    audio_decoder_spec: ModuleSpec,
-    batch: Batch,
-    kv_format: str,
-    dtype: torch.dtype,
-    sequence_parallel: bool,
-) -> None:
-    """Check that the text loss takes the logits of the first ``num_text_output_tokens`` only."""
+@pytest.fixture(name="output_token_model")
+def build_output_token_model(
+    transformer_config: TransformerConfig, audio_decoder_spec: ModuleSpec, kv_format: str
+) -> MultiStreamMimoModel:
+    """Build the model under test that predicts the first ``NUM_TEXT_OUTPUT_TOKENS`` tokens."""
     torch.manual_seed(0)
     model_parallel_cuda_manual_seed(0)
-    model = MultiStreamMimoModel(
+    return MultiStreamMimoModel(
         build_small_mimo_config(
             transformer_config, MultiStreamLanguageModel, kv_format, STREAM_NAMES
         ),
@@ -517,15 +517,61 @@ def test_text_loss_leaves_out_logits_after_output_tokens(
         tp_group=parallel_state.get_tensor_model_parallel_group(),
         num_text_output_tokens=NUM_TEXT_OUTPUT_TOKENS,
     )
-    output_token_batch = replace(batch, labels=batch.labels % NUM_TEXT_OUTPUT_TOKENS)
+
+
+@pytest.fixture(name="output_token_batch")
+def build_output_token_batch(batch: Batch) -> Batch:
+    """Build ``batch`` with text labels below ``NUM_TEXT_OUTPUT_TOKENS``."""
+    return replace(batch, labels=batch.labels % NUM_TEXT_OUTPUT_TOKENS)
+
+
+def test_text_loss_leaves_out_logits_after_output_tokens(
+    output_token_model: MultiStreamMimoModel,
+    output_token_batch: Batch,
+    dtype: torch.dtype,
+    sequence_parallel: bool,
+) -> None:
+    """Check that the text loss takes the logits of the first ``num_text_output_tokens`` only."""
     with torch.no_grad():
-        text_loss = calc_mimo_losses(model, output_token_batch).text_loss
+        text_loss = calc_mimo_losses(output_token_model, output_token_batch).text_loss
         expected = run_reference(
-            model, output_token_batch, sequence_parallel, NUM_TEXT_OUTPUT_TOKENS
+            output_token_model, output_token_batch, sequence_parallel, NUM_TEXT_OUTPUT_TOKENS
         ).text_loss
     error = calc_relative_error(text_loss, expected)
     logger.info("%s: text loss over the output tokens relative error %.2e", dtype, error)
     assert error < TOLERANCES[dtype]
+
+
+def test_gradients_over_output_tokens_match_reference(
+    output_token_model: MultiStreamMimoModel,
+    output_token_batch: Batch,
+    dtype: torch.dtype,
+    sequence_parallel: bool,
+) -> None:
+    """Check that the total loss over the output tokens gives the reference gradients.
+
+    The rows of the output layer of the tokens that are not predicted get gradients of 0.
+    """
+    calc_mimo_losses(output_token_model, output_token_batch).total_loss.backward()
+    model_gradients = collect_gradients(output_token_model)
+    output_token_model.zero_grad(set_to_none=True)
+    run_reference(
+        output_token_model, output_token_batch, sequence_parallel, NUM_TEXT_OUTPUT_TOKENS
+    ).total_loss.backward()
+    reference_gradients = collect_gradients(output_token_model)
+    errors = {
+        name: calc_relative_error(grad, reference_gradients[name])
+        for name, grad in model_gradients.items()
+    }
+    name, error = max(errors.items(), key=lambda item: item[1])
+    logger.info(
+        "%s: gradient over the output tokens max relative error %.2e (%s)", dtype, error, name
+    )
+    assert error < OUTPUT_TOKEN_GRADIENT_TOLERANCES[dtype], errors
+    unpredicted_rows = take_shard(torch.arange(VOCAB_SIZE, device="cuda"), 0) >= (
+        NUM_TEXT_OUTPUT_TOKENS
+    )
+    assert torch.all(model_gradients[OUTPUT_LAYER][unpredicted_rows] == 0)
 
 
 @pytest.mark.parametrize("num_text_output_tokens", [0, VOCAB_SIZE + 1])
