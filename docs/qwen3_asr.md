@@ -77,3 +77,14 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.evaluation.wer
 ```
 
 WER は、出力先の `wer.json` に書かれる。計算の方法と出力の内容は [WER の測定](evaluation.md)にある。
+
+## CSJ での学習
+
+[日本語話し言葉コーパス（CSJ）](https://clrd.ninjal.ac.jp/csj/)でも、同じ手順で学習と評価ができる。次の command で Shar を作り、全パラメータの学習の設定ファイルを `configs/qwen3_asr/finetune_csj.yaml` に替える。`<CSJ>` は、DVD ごとのディレクトリ `dvd1`、`dvd2` などが入っているディレクトリである。
+
+```bash
+apptainer/run.sh python -m megatron_speech.data.shar csj <CSJ> data/csj/shar \
+    --parts train_nodev train_dev eval1 eval2 eval3
+```
+
+評価では、WER の script の recipe に `csj`、Shar のディレクトリに `data/csj/shar/eval1` などを渡し、`wer.json` の CER（character error rate）を見る。日本語は単語を空白で区切らないので、WER は使わない。
