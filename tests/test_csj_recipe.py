@@ -6,7 +6,14 @@ import pytest
 import soundfile as sf
 from lhotse import CutSet
 
-from megatron_speech.data.recipes.csj import EVAL_TALKS, CSJRecipe
+from megatron_speech.data.recipes.csj import (
+    DICTIONARY_FORM_COLUMN,
+    EVAL_TALKS,
+    PART_OF_SPEECH_COLUMN,
+    SURFACE_COLUMN,
+    TIME_COLUMN,
+    CSJRecipe,
+)
 
 SAMPLING_RATE = 16000
 WAVEFORM = np.random.default_rng(0).standard_normal(30 * SAMPLING_RATE).astype(np.float32) * 0.1
@@ -45,8 +52,10 @@ def build_corpus(tmp_path_factory: pytest.TempPathFactory) -> Path:
     for row in SDB_ROWS.splitlines():
         unit, surface, dictionary_form, part_of_speech = row.split("|")
         columns = [""] * 25
-        columns[3] = f"{unit} L:-001-001"
-        columns[5], columns[9], columns[11] = surface, dictionary_form, part_of_speech
+        columns[TIME_COLUMN] = f"{unit} L:-001-001"
+        columns[SURFACE_COLUMN] = surface
+        columns[DICTIONARY_FORM_COLUMN] = dictionary_form
+        columns[PART_OF_SPEECH_COLUMN] = part_of_speech
         sdb_lines.append("\t".join(columns) + "\n")
     # A talk for the training, a talk that is left out of it, a dialogue and the talks of eval1.
     for talk_id in ["A01F0019", "S05M0613", "D01F0002", *EVAL_TALKS["eval1"]]:

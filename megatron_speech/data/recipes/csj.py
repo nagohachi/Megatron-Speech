@@ -54,6 +54,12 @@ EVAL_TALKS = {
 EXCLUDED_TALKS = ["D01M0019", "D02M0028", "D03M0017", "D04M0056", "R00M0187", "S05M0613"]
 NUM_DEV_UTTERANCES = 4000
 
+# Columns of an SDB file. The time is that of the inter-pausal unit, after its number.
+TIME_COLUMN = 3
+SURFACE_COLUMN = 5
+DICTIONARY_FORM_COLUMN = 9
+PART_OF_SPEECH_COLUMN = 11
+
 
 @dataclass
 class _Word:
@@ -82,17 +88,17 @@ def _build_talk_cuts(sdb_path: Path) -> list[Cut]:
         tagged_rows: list[list[str]] = []
         for line in sdb_path.read_text(encoding="cp932").splitlines():
             columns = line.split("\t")
-            surface, part_of_speech = columns[5], columns[11]
-            if not part_of_speech:
+            surface = columns[SURFACE_COLUMN]
+            if not columns[PART_OF_SPEECH_COLUMN]:
                 continue  # a sound that is not a word, such as <雑音> (noise)
             if tagged_rows or "(A" in surface:
                 # An A tag, (A reading;written form), may span several rows.
                 tagged_rows.append(columns)
                 if ";" not in surface:
                     continue
-                if numeral.search(tagged_rows[0][5]):
+                if numeral.search(tagged_rows[0][SURFACE_COLUMN]):
                     # Numbers stay in kanji: the dictionary forms, not the written form in digits.
-                    rows, texts = tagged_rows, [row[9] for row in tagged_rows]
+                    rows, texts = tagged_rows, [row[DICTIONARY_FORM_COLUMN] for row in tagged_rows]
                 else:
                     rows, texts = [columns], [surface.split(";", 1)[1]]
                 tagged_rows = []
@@ -102,7 +108,7 @@ def _build_talk_cuts(sdb_path: Path) -> list[Cut]:
                 # Tags are written in ASCII and the words in full-width characters.
                 word = re.sub("([んン])ー+", r"\1", re.sub(r"[\x00-\x7f]|・$", "", text))
                 if word:
-                    unit_id, unit_times, _ = row[3].split(" ", 2)
+                    unit_id, unit_times, _ = row[TIME_COLUMN].split(" ", 2)
                     unit_start, unit_end = (int(t.replace(".", "")) for t in unit_times.split("-"))
                     yield _Word(unit_id, unit_start, unit_end, word)
 
