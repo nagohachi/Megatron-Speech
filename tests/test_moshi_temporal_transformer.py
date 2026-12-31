@@ -162,7 +162,7 @@ def list_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
 
 
 @pytest.fixture(name="gpt_model")
-def build_gpt_model_with_reference_weights(
+def load_reference_weights_into_gpt(
     reference: ReferenceTransformer, dtype: torch.dtype, tensor_parallel_size: int
 ) -> GPTModel:
     """Build the GPT with this rank's part of the reference weights in its decoder."""
