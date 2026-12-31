@@ -231,6 +231,16 @@ def test_words_without_duration(drop_words_without_duration: bool) -> None:
     )
 
 
+def test_rejects_other_frame_rate() -> None:
+    """Check that a frame rate of the text other than that of the codec raises ValueError."""
+    reader = replace(
+        build_reader(split_codebooks=False, text_channel=0),
+        text_stream_builder=replace(TEXT_STREAM_BUILDER, frames_per_second=25.0),
+    )
+    with pytest.raises(ValueError, match=r"text_stream_builder\.frames_per_second=25\.0"):
+        reader.read(build_cut())
+
+
 def test_rejects_supervision_without_words() -> None:
     """Check that a supervision of the text channel without a word alignment is an error."""
     cut = build_cut()

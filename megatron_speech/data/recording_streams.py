@@ -89,15 +89,24 @@ class RecordingStreamsReader:
         Raises
         ------
         ValueError
-            If a supervision of ``text_channel`` has no word alignment, or if the recording has
-            another number of channels than ``channel_stream_names``.
+            If a supervision of ``text_channel`` has no word alignment, if the recording has
+            another number of channels than ``channel_stream_names``, or if its number of codec
+            frames does not fit ``text_stream_builder.frames_per_second``.
         """
         channel_streams = read_codec_streams(cut, self.channel_stream_names)
+        frames_per_second = self.text_stream_builder.frames_per_second
+        # The last frame of a codec can be partly filled.
+        if abs(channel_streams.num_frames - cut.duration * frames_per_second) > 1:
+            raise ValueError(
+                f"cut {cut.id} has {channel_streams.num_frames} codec frames in {cut.duration} s, "
+                "which does not fit text_stream_builder.frames_per_second="
+                f"{frames_per_second}"
+            )
         # Seconds from the start of the recording to the first frame that is read.
         text_start_time = cut.start
         if frames is not None:
             channel_streams = channel_streams.take_frames(frames)
-            text_start_time += frames.start / self.text_stream_builder.frames_per_second
+            text_start_time += frames.start / frames_per_second
         if self.split_codebooks:
             audio_streams = {
                 f"{name}_{codebook}": FrameStream(
