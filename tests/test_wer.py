@@ -256,29 +256,31 @@ def test_adapter_keeps_bf16(
 
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-@pytest.mark.parametrize(
-    ("rate_name", "unit", "count_prefix"),
-    [("wer", "words", "num_"), ("cer", "characters", "num_character_")],
-)
-def test_error_rate_matches_edit_distance(
-    rate_name: str, unit: str, count_prefix: str, output_dir: Path
-) -> None:
+@pytest.mark.parametrize("rate_name", ["wer", "cer"])
+def test_error_rate_matches_edit_distance(rate_name: str, output_dir: Path) -> None:
     """Check that a rate is the edits of all utterances divided by the length of the references."""
     utterances = read_utterances(output_dir)
     references = [utterance["normalized_reference"] for utterance in utterances]
     hypotheses = [utterance["normalized_hypothesis"] for utterance in utterances]
-    if unit == "words":
+    if rate_name == "wer":
         references = [reference.split() for reference in references]
         hypotheses = [hypothesis.split() for hypothesis in hypotheses]
+        length_name = "num_reference_words"
+        error_names = ["num_substitutions", "num_deletions", "num_insertions"]
+    else:
+        length_name = "num_reference_characters"
+        error_names = [
+            "num_character_substitutions",
+            "num_character_deletions",
+            "num_character_insertions",
+        ]
     num_errors = sum(map(calc_num_errors, references, hypotheses))
     reference_length = sum(map(len, references))
     assert 0 < num_errors < reference_length
     summary = json.loads((output_dir / "wer.json").read_text())
     assert summary[rate_name] == num_errors / reference_length
-    assert summary[f"num_reference_{unit}"] == reference_length
-    assert num_errors == sum(
-        summary[f"{count_prefix}{error}"] for error in ["substitutions", "deletions", "insertions"]
-    )
+    assert summary[length_name] == reference_length
+    assert sum(summary[error_name] for error_name in error_names) == num_errors
 
 
 @pytest.mark.parametrize(
