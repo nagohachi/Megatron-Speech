@@ -39,6 +39,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.data.codec_sha
 - 学習では、`read_codec_streams`（`megatron_speech/data/codec_shar.py`）で、channel ごとに 1 つの stream として読む。
 - Moshi などの学習では、`RecordingStreamsReader`（`megatron_speech/data/recording_streams.py`）で、channel ごとの音声の stream（codebook ごとに分けることもできる）と、1 つの channel の話者の text の stream を読む。text は、その channel の supervision の単語の時刻（`supervision.alignment["word"]`、時刻は録音の始まりからの秒）から作る。
   - 終了時刻が開始時刻より後でない単語は、`drop_words_without_duration` が True のときは text に入れず（Kyutai の moshi-finetune と同じ）、False のときはほかの単語と同じように置く（J-Moshi の学習コードと同じ）。
+  - 録音を窓に切って学習するとき、text を作る範囲は `RecordingWindowing`（`megatron_speech/data/aligned_streams.py`）の `delay_whole_recording` で決まる。False のときは窓ごとに、その窓で始まる単語だけから作る（Kyutai の moshi-finetune と同じ）。True のときは録音全体で作ってから窓に切る（J-Moshi の学習コードと同じ）。
 
 codec は、設定ファイルの `data.codec` の `type` で選ぶ。Moshi の codec の Mimi を使う例は `configs/codec/mimi.yaml` にある。
 

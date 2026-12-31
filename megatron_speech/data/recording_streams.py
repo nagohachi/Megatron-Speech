@@ -63,8 +63,12 @@ class RecordingStreamsReader:
                 f"channels of channel_stream_names, got {self.text_channel}"
             )
 
-    def read(self, cut: Cut) -> AlignedStreams:
-        """Return the audio streams and the text stream of ``cut``.
+    def read(self, cut: Cut, frames: range | None = None) -> AlignedStreams:
+        """Return the audio streams and the text stream of ``cut``, or of a window of it.
+
+        The text of a window is made from the words that start in the window alone, as Kyutai's
+        moshi-finetune does. It can differ from the same frames of the text of the whole
+        recording: the tokens of a word that starts before the window are not in it.
 
         Parameters
         ----------
@@ -72,19 +76,37 @@ class RecordingStreamsReader:
             Recording with the codec output and with the word alignment of every supervision of
             ``text_channel``. The start times of the words are seconds from the start of the
             recording, as lhotse stores them. Words that start before the cut are left out.
+        frames
+            Consecutive frames of the cut to read, such as a window that ``WindowSplitter.split``
+            returns. None reads the whole cut.
 
         Returns
         -------
         AlignedStreams
-            The audio streams and the text stream, present and a target at every frame.
+            The audio streams and the text stream of ``frames``, present and a target at every
+            frame.
 
         Raises
         ------
         ValueError
-            If a supervision of ``text_channel`` has no word alignment, or if the recording has
-            another number of channels than ``channel_stream_names``.
+            If a supervision of ``text_channel`` has no word alignment, if the recording has
+            another number of channels than ``channel_stream_names``, or if its number of codec
+            frames does not fit ``text_stream_builder.frames_per_second``.
         """
         channel_streams = read_codec_streams(cut, self.channel_stream_names)
+        frames_per_second = self.text_stream_builder.frames_per_second
+        # The last frame of a codec can be partly filled.
+        if abs(channel_streams.num_frames - cut.duration * frames_per_second) > 1:
+            raise ValueError(
+                f"cut {cut.id} has {channel_streams.num_frames} codec frames in {cut.duration} s, "
+                "which does not fit text_stream_builder.frames_per_second="
+                f"{frames_per_second}"
+            )
+        # Seconds from the start of the recording to the first frame that is read.
+        text_start_time = cut.start
+        if frames is not None:
+            channel_streams = channel_streams.take_frames(frames)
+            text_start_time += frames.start / frames_per_second
         if self.split_codebooks:
             audio_streams = {
                 f"{name}_{codebook}": FrameStream(
@@ -103,11 +125,13 @@ class RecordingStreamsReader:
                 raise ValueError(
                     f"supervision {supervision.id} of cut {cut.id} has no word alignment"
                 )
-            # As Kyutai's moshi-finetune, a word that starts before the cut is not in its text.
+            # The words that start after the last frame are dropped by text_stream_builder.
             timed_tokens += [
-                TimedTokens(self.tokenizer.encode(word.symbol.strip()), word.start - cut.start)
+                TimedTokens(
+                    self.tokenizer.encode(word.symbol.strip()), word.start - text_start_time
+                )
                 for word in supervision.alignment["word"]
-                if word.start >= cut.start
+                if word.start >= text_start_time
                 and (word.duration > 0 or not self.drop_words_without_duration)
             ]
         all_frames_mask = torch.ones(channel_streams.num_frames, dtype=torch.bool)
