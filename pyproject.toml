@@ -17,6 +17,7 @@ dependencies = [
     "jiwer",
     "whisper-normalizer",
     "peft",
+    "sentencepiece",
 ]
 
 [project.optional-dependencies]

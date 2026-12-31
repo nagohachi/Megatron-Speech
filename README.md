@@ -27,6 +27,8 @@ Qwen3-ASR を LibriSpeech で学習し、WER を測るまでを順に実行す�
 apptainer/run.sh python -m megatron_speech.data.shar <recipe> <コーパスのディレクトリ> <出力先> --parts <part>...
 ```
 
+音声を生成するモデルの学習では、この音声をさらに [codec の出力に変換する](docs/data.md#codec-の出力への変換)。
+
 ### 学習
 
 設定ファイルの例は `configs/` にある。全パラメータの学習は `configs/qwen3_asr/finetune_librispeech.yaml`、LLM に LoRA を掛けた学習は `configs/qwen3_asr/lora_librispeech.yaml` である。書き方と、checkpoint の保存、学習の再開は [docs/config.md](docs/config.md) にある。

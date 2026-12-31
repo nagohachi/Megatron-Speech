@@ -13,11 +13,11 @@ def test_builds_config_of_named_type() -> None:
     assert config == MLPProjectorConfig(input_size=32, output_size=64)
 
 
-def test_returns_module_class_of_config() -> None:
+def test_returns_built_class_of_config() -> None:
     """Check that each registered config gives the class of its component."""
-    assert ENCODERS.get_module_class(Qwen3ASREncoderConfig()) is Qwen3ASREncoder
+    assert ENCODERS.get_built_class(Qwen3ASREncoderConfig()) is Qwen3ASREncoder
     config = MLPProjectorConfig(input_size=32, output_size=64)
-    assert PROJECTORS.get_module_class(config) is MLPProjector
+    assert PROJECTORS.get_built_class(config) is MLPProjector
 
 
 @pytest.mark.parametrize(
@@ -50,5 +50,5 @@ def test_rejects_section_without_required_field() -> None:
 def test_rejects_config_of_unregistered_class() -> None:
     """Check that a config whose class no type has raises ValueError that names the class."""
     config = QFormerProjectorConfig(encoder_hidden_size=32, output_size=64)
-    with pytest.raises(ValueError, match="no projector type has the config class QFormer"):
-        PROJECTORS.get_module_class(config)
+    with pytest.raises(ValueError, match=r"no model\.projector type has the config class QFormer"):
+        PROJECTORS.get_built_class(config)

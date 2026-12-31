@@ -23,3 +23,33 @@ recipe は、抽象 base class `CorpusRecipe`（`megatron_speech/data/recipes/ba
 WER を測るときの正規化は、recipe の `normalize_for_scoring` で行う。使い方は [WER の測定](evaluation.md)にある。
 
 コーパスを加えるときは、`CorpusRecipe` を継承し、`build_cuts`、`normalize_transcript`、`normalize_for_scoring` を実装した class を module に書き、`RECIPES` に登録する。
+
+## codec の出力への変換
+
+音声を生成するモデルは、音声を codec の出力（token の id か latent）に変換してから学習する。codec は学習しないので、変換は学習の前に 1 回だけ行う。
+
+```bash
+CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m megatron_speech.data.codec_shar \
+    --config <設定ファイル> <Shar のディレクトリ> <出力先>
+```
+
+- 入力は、`recording` に音声を持つ Shar のディレクトリ（上の出力の `<出力先>/<part>/` など）である。codec の sampling rate と違う音声は、変換の前に resample する。
+- 出力先には、入力と同じ番号の `cuts.NNNNNN.jsonl.gz` と `codec_frames.NNNNNN.tar` を置く。cut は入力と同じで、音声の代わりに codec の出力を持つ。
+- codec の出力は、cut ごとに `[channel の数, フレームの数, ...]` の配列である。2 人の対話を 2 channel で録音した音声では、channel ごと（話者ごと）に別々に変換する。
+- 学習では、`read_codec_streams`（`megatron_speech/data/codec_shar.py`）で、channel ごとに 1 つの stream として読む。
+
+codec は、設定ファイルの `data.codec` の `type` で選ぶ。Moshi の codec の Mimi を使う例は `configs/codec/mimi.yaml` にある。
+
+```yaml
+data:
+  codec:
+    type: mimi
+    checkpoint_file: hf://kyutai/moshiko-pytorch-bf16/tokenizer-e351c8d8-checkpoint125.safetensors
+    num_codebooks: 8
+```
+
+- `checkpoint_file`（必須）は、Kyutai の形式の重みである。HF Hub のファイルは `hf://<repository>/<ファイル>`、手元のファイルは path で書く。
+- `num_codebooks`（必須）は、32 個の codebook のうち、先頭から使う個数である。Moshi は 8 個を使う。
+- `max_chunk_seconds`（既定 1200）より長い音声は、この長さごとに区切り、別々に変換する。GPU メモリは、区切り 1 秒あたり約 25 MB を使う（1200 秒で約 30 GB）。メモリが足りないときは、この値を小さくする。区切りの直後のフレームの値は、区切らずに変換したときと変わる。
+
+codec を加えるときは、`Codec`（`megatron_speech/data/codecs/base.py`）を継承した class と設定の class を書き、`CODECS`（`megatron_speech/data/codecs/__init__.py`）に登録する。

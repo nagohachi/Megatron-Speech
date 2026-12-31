@@ -264,13 +264,13 @@ def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollect
             submodules={
                 "encoders": {
                     ENCODER_NAME: ModuleSpec(
-                        module=ENCODERS.get_module_class(config.encoder_config),
+                        module=ENCODERS.get_built_class(config.encoder_config),
                         params={"encoder_config": config.encoder_config, **component_params},
                     )
                 },
                 "input_projections": [
                     ModuleSpec(
-                        module=PROJECTORS.get_module_class(config.projector_config),
+                        module=PROJECTORS.get_built_class(config.projector_config),
                         params={"projector_config": config.projector_config, **component_params},
                     )
                 ],
