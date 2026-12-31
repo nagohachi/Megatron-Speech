@@ -256,37 +256,28 @@ def test_adapter_keeps_bf16(
 
 @pytest.mark.gpu
 @WITH_ONE_PROCESS
-def test_wer_matches_edit_distance(output_dir: Path) -> None:
-    """Check that the WER is the word edits of all utterances divided by the reference words."""
+@pytest.mark.parametrize(
+    ("rate_name", "unit", "count_prefix"),
+    [("wer", "words", "num_"), ("cer", "characters", "num_character_")],
+)
+def test_error_rate_matches_edit_distance(
+    rate_name: str, unit: str, count_prefix: str, output_dir: Path
+) -> None:
+    """Check that a rate is the edits of all utterances divided by the length of the references."""
     utterances = read_utterances(output_dir)
-    references = [utterance["normalized_reference"].split() for utterance in utterances]
-    hypotheses = [utterance["normalized_hypothesis"].split() for utterance in utterances]
+    references = [u["normalized_reference"] for u in utterances]
+    hypotheses = [u["normalized_hypothesis"] for u in utterances]
+    if unit == "words":
+        references = [reference.split() for reference in references]
+        hypotheses = [hypothesis.split() for hypothesis in hypotheses]
     num_errors = sum(map(calc_num_errors, references, hypotheses))
-    num_reference_words = sum(map(len, references))
-    assert 0 < num_errors < num_reference_words
+    reference_length = sum(map(len, references))
+    assert 0 < num_errors < reference_length
     summary = json.loads((output_dir / "wer.json").read_text())
-    assert summary["wer"] == num_errors / num_reference_words
-    assert summary["num_reference_words"] == num_reference_words
+    assert summary[rate_name] == num_errors / reference_length
+    assert summary[f"num_reference_{unit}"] == reference_length
     assert num_errors == sum(
-        summary[f"num_{error}"] for error in ["substitutions", "deletions", "insertions"]
-    )
-
-
-@pytest.mark.gpu
-@WITH_ONE_PROCESS
-def test_cer_matches_edit_distance(output_dir: Path) -> None:
-    """Check that the CER is the character edits of all utterances over the reference characters."""
-    utterances = read_utterances(output_dir)
-    references = [utterance["normalized_reference"] for utterance in utterances]
-    hypotheses = [utterance["normalized_hypothesis"] for utterance in utterances]
-    num_errors = sum(map(calc_num_errors, references, hypotheses))
-    num_reference_characters = sum(map(len, references))
-    assert 0 < num_errors < num_reference_characters
-    summary = json.loads((output_dir / "wer.json").read_text())
-    assert summary["cer"] == num_errors / num_reference_characters
-    assert summary["num_reference_characters"] == num_reference_characters
-    assert num_errors == sum(
-        summary[f"num_character_{error}"] for error in ["substitutions", "deletions", "insertions"]
+        summary[f"{count_prefix}{error}"] for error in ["substitutions", "deletions", "insertions"]
     )
 
 
