@@ -150,11 +150,20 @@ class CSJRecipe(CorpusRecipe):
     def build_cuts(self, corpus_dir: Path, parts: list[str], num_jobs: int) -> dict[str, CutSet]:
         """Build one cut per utterance of each of ``parts`` of CSJ, by part.
 
-        ``corpus_dir`` has the layout of the DVDs, ``dvd*/<talk>/<talk>.sdb`` and ``.wav``. The
-        parts have the names of ESPnet's recipe: ``eval1``, ``eval2`` and ``eval3``, ten talks
-        each; ``train_dev``, the first 4000 utterances of the other talks; and ``train_nodev``,
-        the rest of them. The dialogues are in no part. The talks are read in ``num_jobs``
-        processes.
+        Parameters
+        ----------
+        corpus_dir
+            Directory with the layout of the DVDs, ``dvd*/<talk>/<talk>.sdb`` and ``.wav``.
+        parts
+            Names of ESPnet's recipe: ``eval1``, ``eval2`` and ``eval3``, ten talks each;
+            ``train_dev``, the first 4000 utterances of the other talks; and ``train_nodev``, the
+            rest of them. The dialogues are in no part.
+        num_jobs
+            Number of processes that read the talks.
+
+        Returns
+        -------
+            The cuts of each of ``parts``, by its name.
         """
 
         def build_cuts_of_talks(talk_ids: list[str]) -> CutSet:
