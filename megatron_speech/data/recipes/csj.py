@@ -65,50 +65,50 @@ class _Word:
     text: str
 
 
-def _read_words(sdb_path: Path) -> Iterator[_Word]:
-    """Read the words of a talk from its SDB file, which has one word in each row.
-
-    The words are written as Kaldi's and ESPnet's recipes write them. Fillers (``(F えー)``) and
-    word fragments (``(D モド)``) are kept, without their tags.
-    """
-    numeral = re.compile("ゼロ|[０零一二三四五六七八九十百千．]")  # noqa: RUF001
-    tagged_rows: list[list[str]] = []
-    for line in sdb_path.read_text(encoding="cp932").splitlines():
-        columns = line.split("\t")
-        surface, part_of_speech = columns[5], columns[11]
-        if not part_of_speech:
-            continue  # a sound that is not a word, such as <雑音> (noise)
-        if tagged_rows or "(A" in surface:
-            # An A tag, (A reading;written form), may span several rows.
-            tagged_rows.append(columns)
-            if ";" not in surface:
-                continue
-            if numeral.search(tagged_rows[0][5]):
-                # Numbers stay in kanji: the dictionary forms, not the written form in digits.
-                rows, texts = tagged_rows, [row[9] for row in tagged_rows]
-            else:
-                rows, texts = [columns], [surface.split(";", 1)[1]]
-            tagged_rows = []
-        else:
-            rows, texts = [columns], [surface]
-        for row, text in zip(rows, texts, strict=True):
-            # Tags are written in ASCII and the words in full-width characters.
-            word = re.sub("([んン])ー+", r"\1", re.sub(r"[\x00-\x7f]|・$", "", text))
-            if word:
-                unit_id, unit_times, _ = row[3].split(" ", 2)
-                unit_start, unit_end = (int(t.replace(".", "")) for t in unit_times.split("-"))
-                yield _Word(unit_id, unit_start, unit_end, word)
-
-
 def _build_talk_cuts(sdb_path: Path) -> list[Cut]:
     """Build one cut per utterance of the talk of ``sdb_path``, whose WAV file is beside it.
 
     Inter-pausal units are joined into utterances as Kaldi's and ESPnet's recipes join them:
     up to a pause longer than 0.5 seconds, or until the utterance is longer than 10 seconds.
     """
+
+    def read_words() -> Iterator[_Word]:
+        """Read the words from the SDB file, which has one word in each row.
+
+        The words are written as Kaldi's and ESPnet's recipes write them. Fillers (``(F えー)``) and
+        word fragments (``(D モド)``) are kept, without their tags.
+        """
+        numeral = re.compile("ゼロ|[０零一二三四五六七八九十百千．]")  # noqa: RUF001
+        tagged_rows: list[list[str]] = []
+        for line in sdb_path.read_text(encoding="cp932").splitlines():
+            columns = line.split("\t")
+            surface, part_of_speech = columns[5], columns[11]
+            if not part_of_speech:
+                continue  # a sound that is not a word, such as <雑音> (noise)
+            if tagged_rows or "(A" in surface:
+                # An A tag, (A reading;written form), may span several rows.
+                tagged_rows.append(columns)
+                if ";" not in surface:
+                    continue
+                if numeral.search(tagged_rows[0][5]):
+                    # Numbers stay in kanji: the dictionary forms, not the written form in digits.
+                    rows, texts = tagged_rows, [row[9] for row in tagged_rows]
+                else:
+                    rows, texts = [columns], [surface.split(";", 1)[1]]
+                tagged_rows = []
+            else:
+                rows, texts = [columns], [surface]
+            for row, text in zip(rows, texts, strict=True):
+                # Tags are written in ASCII and the words in full-width characters.
+                word = re.sub("([んン])ー+", r"\1", re.sub(r"[\x00-\x7f]|・$", "", text))
+                if word:
+                    unit_id, unit_times, _ = row[3].split(" ", 2)
+                    unit_start, unit_end = (int(t.replace(".", "")) for t in unit_times.split("-"))
+                    yield _Word(unit_id, unit_start, unit_end, word)
+
     talk_id = sdb_path.stem
     utterances: list[list[_Word]] = []
-    for word in _read_words(sdb_path):
+    for word in read_words():
         if utterances:
             last_word = utterances[-1][-1]
             if word.unit_id == last_word.unit_id or (
