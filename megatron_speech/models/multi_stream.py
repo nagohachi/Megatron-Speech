@@ -35,6 +35,7 @@ class MultiStreamMimoModel(MimoModel):
         text_loss_weight: float,
         audio_loss_weight: float,
         tp_group: torch.distributed.ProcessGroup | None = None,
+        num_text_output_tokens: int | None = None,
     ) -> None:
         """Build the modules of ``mimo_config`` and the audio decoder of ``audio_decoder_spec``.
 
@@ -56,6 +57,10 @@ class MultiStreamMimoModel(MimoModel):
         tp_group
             Tensor parallel group of the LLM, which ``MimoModel`` needs for sequence
             parallelism. None takes the group of Megatron's ``parallel_state``.
+        num_text_output_tokens
+            Number of text tokens, from id 0, that the LLM's output predicts, such as Moshi's
+            32,000 of its 32,001 input tokens. The text loss leaves out the logits of the other
+            ids. None predicts every token of the vocabulary.
         """
         language_model_spec = mimo_config.language_model_spec
         language_model_class = language_model_spec.module
@@ -75,10 +80,17 @@ class MultiStreamMimoModel(MimoModel):
                 "MultiStreamMimoModel does not support context parallelism, but the LLM's config "
                 f"has context_parallel_size={context_parallel_size}"
             )
+        vocab_size = language_model_spec.params["vocab_size"]
+        if num_text_output_tokens is not None and not 1 <= num_text_output_tokens <= vocab_size:
+            raise ValueError(
+                f"num_text_output_tokens must be from 1 to the LLM's vocab_size {vocab_size}, "
+                f"got {num_text_output_tokens}"
+            )
         super().__init__(mimo_config, tp_group=tp_group)
         self.audio_decoder = build_module(audio_decoder_spec)
         self.text_loss_weight = text_loss_weight
         self.audio_loss_weight = audio_loss_weight
+        self.num_text_output_tokens = num_text_output_tokens
 
     def align_embeddings_by_token_positions(
         self,
@@ -197,7 +209,9 @@ class MultiStreamMimoModel(MimoModel):
             max_seqlen=max_seqlen,
             modality_token_indices=modality_token_indices,
         )
-        text_losses = self.language_model.calc_target_loss(hidden_states, labels, loss_mask)
+        text_losses = self.language_model.calc_target_loss(
+            hidden_states, labels, loss_mask, self.num_text_output_tokens
+        )
         loss_mask_sum = loss_mask.sum()
         # Where the weights sum to 0, the weighted sum is 0 too; dividing it by 1 instead of 0
         # keeps the loss and its gradients at 0 instead of NaN.

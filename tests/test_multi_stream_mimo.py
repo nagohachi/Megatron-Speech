@@ -27,6 +27,7 @@ from tests.small_multi_stream_config import (
     build_small_llm_config,
     build_small_mimo_config,
 )
+from tests.tensor_parallel_shard import take_shard
 
 pytestmark = [
     pytest.mark.gpu,
@@ -56,6 +57,13 @@ EMPTY_POSITIONS = sorted(set(range(NUM_POSITIONS)).difference(*MODALITY_POSITION
 TEXT_LOSS_WEIGHTS = [1, 1, 0.5, 1, 0, 0.5, 1, 1, 0, 1, 0.5, 1, 1, 0.5, 1, 0]
 # Positions from which the audio decoder predicts the audio; the sbhd batch has them in both rows.
 AUDIO_DECODER_POSITIONS = [1, 3, 5, 7, 9, 11, 13]
+# Text tokens that the LLM's output predicts in the tests of num_text_output_tokens, fewer than
+# its VOCAB_SIZE input tokens. Under TP=2, the first rank holds some logits of other tokens and
+# the second only such logits.
+NUM_TEXT_OUTPUT_TOKENS = 60
+# With labels below NUM_TEXT_OUTPUT_TOKENS, the largest bf16 gradient error is 2.04e-02 (the
+# weight of layer 0's first RMSNorm, TP=2), and 1.96e-02 without leaving out any logit.
+OUTPUT_TOKEN_GRADIENT_TOLERANCES = {**TOLERANCES, torch.bfloat16: 3e-2}
 # Weights of the two losses in the total loss, different so that swapping them changes it.
 TEXT_LOSS_WEIGHT = 0.5
 AUDIO_LOSS_WEIGHT = 2.0
@@ -220,12 +228,16 @@ def sum_reference_llm_input(model: MultiStreamMimoModel, batch: Batch) -> torch.
 
 
 def run_reference(
-    model: MultiStreamMimoModel, batch: Batch, sequence_parallel: bool
+    model: MultiStreamMimoModel,
+    batch: Batch,
+    sequence_parallel: bool,
+    num_text_output_tokens: int = VOCAB_SIZE,
 ) -> MultiStreamLosses:
     """Calculate the losses by hand from the parameters and the output of the model's LLM.
 
     The embeddings are summed by hand, and the cross entropy and the audio decoder are
-    computed from the weights of the output layer and of the decoder.
+    computed from the weights of the output layer and of the decoder. The cross entropy takes
+    the logits of the first ``num_text_output_tokens`` tokens.
     """
     num_rows, num_positions_per_row = batch.input_ids.shape
     llm_input = (
@@ -253,7 +265,9 @@ def run_reference(
     parameters = dict(model.named_parameters())
     output_weight = gather_from_tensor_model_parallel_region(parameters[OUTPUT_LAYER].t()).t()
     text_losses = torch.nn.functional.cross_entropy(
-        (flat_hidden_states @ output_weight.t()).float(), batch.labels.flatten(), reduction="none"
+        (flat_hidden_states @ output_weight[:num_text_output_tokens].t()).float(),
+        batch.labels.flatten(),
+        reduction="none",
     )
     text_loss_weights = batch.loss_mask.flatten()
     text_loss = (text_losses * text_loss_weights).sum() / text_loss_weights.sum()
@@ -483,4 +497,98 @@ def test_rejects_context_parallelism(
             audio_decoder_spec,
             TEXT_LOSS_WEIGHT,
             AUDIO_LOSS_WEIGHT,
+        )
+
+
+@pytest.fixture(name="output_token_model")
+def build_output_token_model(
+    transformer_config: TransformerConfig, audio_decoder_spec: ModuleSpec, kv_format: str
+) -> MultiStreamMimoModel:
+    """Build the model under test that predicts the first ``NUM_TEXT_OUTPUT_TOKENS`` tokens."""
+    torch.manual_seed(0)
+    model_parallel_cuda_manual_seed(0)
+    return MultiStreamMimoModel(
+        build_small_mimo_config(
+            transformer_config, MultiStreamLanguageModel, kv_format, STREAM_NAMES
+        ),
+        audio_decoder_spec,
+        TEXT_LOSS_WEIGHT,
+        AUDIO_LOSS_WEIGHT,
+        tp_group=parallel_state.get_tensor_model_parallel_group(),
+        num_text_output_tokens=NUM_TEXT_OUTPUT_TOKENS,
+    )
+
+
+@pytest.fixture(name="output_token_batch")
+def build_output_token_batch(batch: Batch) -> Batch:
+    """Build ``batch`` with text labels below ``NUM_TEXT_OUTPUT_TOKENS``."""
+    return replace(batch, labels=batch.labels % NUM_TEXT_OUTPUT_TOKENS)
+
+
+def test_text_loss_leaves_out_logits_after_output_tokens(
+    output_token_model: MultiStreamMimoModel,
+    output_token_batch: Batch,
+    dtype: torch.dtype,
+    sequence_parallel: bool,
+) -> None:
+    """Check that the text loss takes the logits of the first ``num_text_output_tokens`` only."""
+    with torch.no_grad():
+        text_loss = calc_mimo_losses(output_token_model, output_token_batch).text_loss
+        expected = run_reference(
+            output_token_model, output_token_batch, sequence_parallel, NUM_TEXT_OUTPUT_TOKENS
+        ).text_loss
+    error = calc_relative_error(text_loss, expected)
+    logger.info("%s: text loss over the output tokens relative error %.2e", dtype, error)
+    assert error < TOLERANCES[dtype]
+
+
+def test_gradients_over_output_tokens_match_reference(
+    output_token_model: MultiStreamMimoModel,
+    output_token_batch: Batch,
+    dtype: torch.dtype,
+    sequence_parallel: bool,
+) -> None:
+    """Check that the total loss over the output tokens gives the reference gradients.
+
+    The rows of the output layer of the tokens that are not predicted get gradients of 0.
+    """
+    calc_mimo_losses(output_token_model, output_token_batch).total_loss.backward()
+    model_gradients = collect_gradients(output_token_model)
+    output_token_model.zero_grad(set_to_none=True)
+    run_reference(
+        output_token_model, output_token_batch, sequence_parallel, NUM_TEXT_OUTPUT_TOKENS
+    ).total_loss.backward()
+    reference_gradients = collect_gradients(output_token_model)
+    errors = {
+        name: calc_relative_error(grad, reference_gradients[name])
+        for name, grad in model_gradients.items()
+    }
+    name, error = max(errors.items(), key=lambda item: item[1])
+    logger.info(
+        "%s: gradient over the output tokens max relative error %.2e (%s)", dtype, error, name
+    )
+    assert error < OUTPUT_TOKEN_GRADIENT_TOLERANCES[dtype], errors
+    unpredicted_rows = take_shard(torch.arange(VOCAB_SIZE, device="cuda"), 0) >= (
+        NUM_TEXT_OUTPUT_TOKENS
+    )
+    assert torch.all(model_gradients[OUTPUT_LAYER][unpredicted_rows] == 0)
+
+
+@pytest.mark.parametrize("num_text_output_tokens", [0, VOCAB_SIZE + 1])
+def test_rejects_text_output_tokens_outside_vocabulary(
+    transformer_config: TransformerConfig,
+    audio_decoder_spec: ModuleSpec,
+    kv_format: str,
+    num_text_output_tokens: int,
+) -> None:
+    """Check that a number of text output tokens outside 1 to the vocabulary size raises."""
+    with pytest.raises(ValueError, match="num_text_output_tokens must be from 1"):
+        MultiStreamMimoModel(
+            build_small_mimo_config(
+                transformer_config, MultiStreamLanguageModel, kv_format, STREAM_NAMES
+            ),
+            audio_decoder_spec,
+            TEXT_LOSS_WEIGHT,
+            AUDIO_LOSS_WEIGHT,
+            num_text_output_tokens=num_text_output_tokens,
         )

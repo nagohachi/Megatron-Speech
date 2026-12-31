@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate
 
 import pytest
@@ -7,6 +7,7 @@ import torch
 from megatron.core.models.gpt import GPTModel
 from megatron.core.models.gpt.gpt_layer_specs import get_gpt_layer_with_transformer_engine_spec
 from megatron.core.packed_seq_params import PackedSeqParams
+from megatron.core.tensor_parallel import gather_from_tensor_model_parallel_region
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer import TransformerConfig
 
@@ -27,6 +28,9 @@ BATCH_SIZE = 2
 SEQUENCE_LENGTH = 16
 # Sequences that the thd batch packs into one row of SEQUENCE_LENGTH tokens.
 PACKED_SEQUENCE_LENGTHS = [7, 5, 4]
+# Tokens that the output predicts in the tests of num_output_tokens. Under TP=2, the first rank
+# holds some logits of other tokens and the second only such logits.
+NUM_OUTPUT_TOKENS = 60
 # Which positions of the batch are targets: some of them, or all.
 WITH_TARGETS = pytest.mark.parametrize("target_pattern", ["some", "all"])
 
@@ -404,6 +408,82 @@ def test_multi_stream_target_loss_gradients_match_gpt_model(
     }
     logger.info(
         "%s: gradient max relative error for the loss %s",
+        dtype,
+        ", ".join(f"{name} {error:.2e}" for name, error in errors.items()),
+    )
+    assert max(errors.values()) < TOLERANCES[dtype], errors
+
+
+@pytest.fixture(name="output_token_batch")
+def build_output_token_batch(batch: Batch) -> Batch:
+    """Build ``batch`` with labels below ``NUM_OUTPUT_TOKENS``."""
+    return replace(batch, labels=batch.labels % NUM_OUTPUT_TOKENS)
+
+
+def run_reference_loss_over_output_tokens(reference: GPTModel, batch: Batch) -> torch.Tensor:
+    """Run ``GPTModel`` for its logits and take the cross entropy over the output tokens.
+
+    The softmax takes only the logits of the first ``NUM_OUTPUT_TOKENS`` tokens.
+    """
+    logits = reference(
+        batch.input_ids, batch.position_ids, None, packed_seq_params=batch.packed_seq_params
+    )
+    logits = gather_from_tensor_model_parallel_region(logits)[..., :NUM_OUTPUT_TOKENS]
+    return torch.nn.functional.cross_entropy(
+        logits.float().flatten(0, 1), batch.labels.flatten(), reduction="none"
+    ).view(batch.labels.shape)
+
+
+def calc_multi_stream_loss_over_output_tokens(
+    model: MultiStreamLanguageModel, batch: Batch
+) -> torch.Tensor:
+    """Calculate ``calc_target_loss`` of the model under test with ``NUM_OUTPUT_TOKENS``."""
+    return model.calc_target_loss(
+        calc_multi_stream_output(model, batch),
+        batch.labels,
+        batch.loss_mask,
+        num_output_tokens=NUM_OUTPUT_TOKENS,
+    )
+
+
+@WITH_TARGETS
+def test_target_loss_leaves_out_logits_after_output_tokens(
+    multi_stream_model: MultiStreamLanguageModel,
+    reference: GPTModel,
+    output_token_batch: Batch,
+    dtype: torch.dtype,
+) -> None:
+    """Check that ``num_output_tokens`` gives the cross entropy over the output tokens only."""
+    with torch.no_grad():
+        loss = calc_multi_stream_loss_over_output_tokens(multi_stream_model, output_token_batch)
+        expected = run_reference_loss_over_output_tokens(reference, output_token_batch)
+    target_mask = output_token_batch.loss_mask.bool()
+    error = calc_relative_error(loss[target_mask], expected[target_mask])
+    logger.info("%s: loss over the output tokens max relative error %.2e", dtype, error)
+    assert error < TOLERANCES[dtype]
+
+
+@WITH_TARGETS
+def test_target_loss_over_output_tokens_gives_reference_gradients(
+    multi_stream_model: MultiStreamLanguageModel,
+    reference: GPTModel,
+    output_token_batch: Batch,
+    dtype: torch.dtype,
+) -> None:
+    """Check that the masked loss over the output tokens gives the reference's gradients."""
+    loss_mask = output_token_batch.loss_mask
+    loss = calc_multi_stream_loss_over_output_tokens(multi_stream_model, output_token_batch)
+    (loss * loss_mask).sum().backward()
+    (
+        run_reference_loss_over_output_tokens(reference, output_token_batch) * loss_mask
+    ).sum().backward()
+    reference_parameters = dict(reference.named_parameters())
+    errors = {
+        name: calc_relative_error(param.grad, reference_parameters[name].grad)
+        for name, param in multi_stream_model.named_parameters()
+    }
+    logger.info(
+        "%s: gradient max relative error for the loss over the output tokens %s",
         dtype,
         ", ".join(f"{name} {error:.2e}" for name, error in errors.items()),
     )
