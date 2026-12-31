@@ -437,22 +437,29 @@ def test_counts_window_frames(
         assert windowing.count_window_frames(frames) == window.num_frames, frames
 
 
-@pytest.mark.parametrize("keep_length", [False, True])
-def test_splits_delayed_recording(undelayed_streams: AlignedStreams, keep_length: bool) -> None:
-    """Check that ``delay_whole_recording`` splits the delayed recording with the initial frame.
+def test_splits_delayed_recording_as_jmoshi(undelayed_streams: AlignedStreams) -> None:
+    """Check that ``delay_whole_recording`` splits the recording as J-Moshi's preprocessing.
 
-    Each window holds the frames of the delayed recording that ``split`` gives, and together the
-    windows cover the frames of ``WINDOW_SPLITTER.split`` of its length.
+    J-Moshi delays the whole recording, puts a frame of initial tokens in front and then splits
+    it, so a window after the first starts with the values of the frames before it, not with
+    initial values.
     """
-    delayer = StreamDelayer(STREAM_DELAYS, keep_length)
-    windowing = RecordingWindowing(WINDOW_SPLITTER, delayer, delay_whole_recording=True)
-    recording = delayer.prepend_initial_frame(delayer.delay_streams(undelayed_streams))
+    windowing = RecordingWindowing(
+        WINDOW_SPLITTER, StreamDelayer(STREAM_DELAYS, keep_length=False), True
+    )
     windows = windowing.split(NUM_RECORDING_FRAMES)
-    assert windows == WINDOW_SPLITTER.split(recording.num_frames)
-    for frames in windows:
-        window = windowing.take_window(undelayed_streams, frames)
-        for name, stream in recording.take_frames(frames).streams.items():
-            assert torch.equal(window.streams[name].values, stream.values), (frames, name)
+    assert windows == WINDOW_SPLITTER.split(NUM_RECORDING_FRAMES + MAX_DELAY + 1)
+    for name, stream_delay in STREAM_DELAYS.items():
+        values = undelayed_streams.streams[name].values
+        initial_frame = values.new_full((1, *values.shape[1:]), stream_delay.initial_value)
+        expected_values = torch.cat([initial_frame, delay_as_jmoshi(values, stream_delay)])
+        for frames in windows:
+            window = windowing.take_window(undelayed_streams, frames)
+            window_values = window.streams[name].values
+            assert torch.equal(window_values, expected_values[frames.start : frames.stop]), (
+                frames,
+                name,
+            )
 
 
 def test_rejects_windows_of_one_frame_after_delay() -> None:
