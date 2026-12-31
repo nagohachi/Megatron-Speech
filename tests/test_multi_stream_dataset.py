@@ -81,6 +81,7 @@ READER = RecordingStreamsReader(
         divide_by_frame_duration=False,
     ),
     tokenizer=WordTokenizer(),
+    drop_words_without_duration=True,
 )
 
 

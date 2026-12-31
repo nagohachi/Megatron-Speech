@@ -37,6 +37,9 @@ class RecordingStreamsReader:
     - ``text_channel``: channel whose words make the text.
     - ``text_stream_builder``: rule that places the tokens of the words on the frames.
     - ``tokenizer``: tokenizer of the words.
+    - ``drop_words_without_duration``: with True, the words that do not end after they start
+      are left out of the text, as in Kyutai's moshi-finetune. With False, they are placed as
+      the other words, as in J-Moshi.
     """
 
     channel_stream_names: list[str]
@@ -44,6 +47,7 @@ class RecordingStreamsReader:
     text_channel: int
     text_stream_builder: TextStreamBuilder
     tokenizer: TextTokenizer
+    drop_words_without_duration: bool
 
     def __post_init__(self) -> None:
         """Check that the stream names differ from each other and that the text channel exists."""
@@ -104,6 +108,7 @@ class RecordingStreamsReader:
                 TimedTokens(self.tokenizer.encode(word.symbol.strip()), word.start - cut.start)
                 for word in supervision.alignment["word"]
                 if word.start >= cut.start
+                and (word.duration > 0 or not self.drop_words_without_duration)
             ]
         all_frames_mask = torch.ones(channel_streams.num_frames, dtype=torch.bool)
         text_stream = FrameStream(
