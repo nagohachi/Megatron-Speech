@@ -28,8 +28,6 @@ class PerPositionLinear(ShardedModuleList):
     ``functools.partial(PerPositionLinear, linear_class, num_positions)``.
 
     Each position has a ``linear_class`` of its own, which tensor parallelism splits as usual.
-    Transformer Engine's ``GroupedLinear`` is not used: it leaves the communication of tensor
-    parallelism to its caller, and Megatron's wrapper takes only the experts of an MoE.
     """
 
     def __init__(
