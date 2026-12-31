@@ -62,24 +62,34 @@ def main(argv: list[str] | None = None) -> None:
     The shards keep their cuts and their numbers. In place of the audio, each cut has the array
     ``[num_channels, num_frames, ...]`` of the codec in the field ``CODEC_FIELD``.
     """
-    parser = argparse.ArgumentParser(
-        description="Convert the audio of lhotse Shar shards into the output of a codec."
-    )
-    parser.add_argument(
-        "--config", type=Path, required=True, help="run config (YAML) with the codec in data.codec"
-    )
-    parser.add_argument("--device", type=torch.device, default="cuda", help="device of the codec")
-    parser.add_argument("shar_dir", type=Path, help="directory of the shards with the audio")
-    parser.add_argument("output_dir", type=Path)
-    parser.add_argument(
-        "overrides", nargs="*", help="dotted overrides, e.g. data.codec.num_codebooks=16"
-    )
-    args = parser.parse_args(argv)
-    cuts_paths = sorted(args.shar_dir.glob("cuts.*.jsonl.gz"))
-    if not cuts_paths:
-        parser.error(f"no Shar shards in {args.shar_dir}")
-    if args.output_dir.resolve() == args.shar_dir.resolve():
-        parser.error("output_dir must not be the directory of the shards with the audio")
+
+    def parse_args() -> argparse.Namespace:
+        """Parse ``argv`` and check the directories before the codec is loaded."""
+        parser = argparse.ArgumentParser(
+            description="Convert the audio of lhotse Shar shards into the output of a codec."
+        )
+        parser.add_argument(
+            "--config",
+            type=Path,
+            required=True,
+            help="run config (YAML) with the codec in data.codec",
+        )
+        parser.add_argument(
+            "--device", type=torch.device, default="cuda", help="device of the codec"
+        )
+        parser.add_argument("shar_dir", type=Path, help="directory of the shards with the audio")
+        parser.add_argument("output_dir", type=Path)
+        parser.add_argument(
+            "overrides", nargs="*", help="dotted overrides, e.g. data.codec.num_codebooks=16"
+        )
+        args = parser.parse_args(argv)
+        if not any(args.shar_dir.glob("cuts.*.jsonl.gz")):
+            parser.error(f"no Shar shards in {args.shar_dir}")
+        if args.output_dir.resolve() == args.shar_dir.resolve():
+            parser.error("output_dir must not be the directory of the shards with the audio")
+        return args
+
+    args = parse_args()
     logging.basicConfig(level=logging.INFO)
 
     codec_section = RunConfigLoader.load(args.config, args.overrides)["data"].get("codec")
@@ -94,7 +104,7 @@ def main(argv: list[str] | None = None) -> None:
         return torch.stack([codec.encode(waveform) for waveform in waveforms])
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    for cuts_path in cuts_paths:
+    for cuts_path in sorted(args.shar_dir.glob("cuts.*.jsonl.gz")):
         shard_number = cuts_path.name.split(".")[1]
         cuts = CutSet.from_shar(
             fields={
