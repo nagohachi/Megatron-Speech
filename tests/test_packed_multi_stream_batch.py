@@ -27,6 +27,7 @@ def build_examples() -> list[MultiStreamExample]:
         audio_decoder_positions=torch.tensor([0, 2]),
         audio_targets={"codebook": torch.tensor([20, 22])},
         audio_target_masks={"codebook": torch.tensor([False, True])},
+        audio_present_masks={"codebook": torch.tensor([True, True])},
     )
     second_example = MultiStreamExample(
         input_ids=torch.tensor([30, 31]),
@@ -37,6 +38,7 @@ def build_examples() -> list[MultiStreamExample]:
         audio_decoder_positions=torch.tensor([1]),
         audio_targets={"codebook": torch.tensor([41])},
         audio_target_masks={"codebook": torch.tensor([True])},
+        audio_present_masks={"codebook": torch.tensor([True])},
     )
     return [first_example, second_example]
 
@@ -78,6 +80,7 @@ def test_moves_audio_decoder_positions_to_segments(batch: PackedMultiStreamBatch
     assert batch.audio_decoder_token_indices.tolist() == [0, 2, 5]
     assert batch.audio_targets["codebook"].tolist() == [20, 22, 41]
     assert batch.audio_target_masks["codebook"].tolist() == [False, True, True]
+    assert batch.audio_present_masks["codebook"].tolist() == [True, True, True]
 
 
 def test_pads_nothing_to_multiple_of_one(examples: list[MultiStreamExample]) -> None:
@@ -113,12 +116,14 @@ def test_packs_window_without_audio(examples: list[MultiStreamExample]) -> None:
         audio_decoder_positions=no_positions,
         audio_targets={"codebook": no_positions},
         audio_target_masks={"codebook": torch.tensor([], dtype=torch.bool)},
+        audio_present_masks={"codebook": torch.tensor([], dtype=torch.bool)},
     )
     batch = PackedMultiStreamBatch.build([examples[0], prompt_example], PAD_TO_MULTIPLE)
     assert batch.loss_mask.tolist() == [[1, 0.5, 1, 0, 0, 0]]
     assert batch.modality_token_indices["codebook"].tolist() == [1, 2]
     assert batch.audio_decoder_token_indices.tolist() == [0, 2]
     assert batch.audio_target_masks["codebook"].tolist() == [False, True]
+    assert batch.audio_present_masks["codebook"].tolist() == [True, True]
 
 
 def test_rejects_no_examples() -> None:

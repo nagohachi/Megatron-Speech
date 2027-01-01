@@ -34,6 +34,10 @@ class MultiStreamExample:
       audio decoder at the frame that these positions predict, also where they are no target.
     - ``audio_target_masks``: ``[num_audio_decoder_positions]`` bool of each stream of the audio
       decoder, True where its value in ``audio_targets`` is a target.
+    - ``audio_present_masks``: ``[num_audio_decoder_positions]`` bool of each stream of the
+      audio decoder, True where the stream is present at the frame that these positions predict,
+      also where the frame is no target. The audio decoder reads the value of a stream as an
+      input at these frames, and zeros at the others.
     """
 
     input_ids: torch.Tensor
@@ -44,6 +48,7 @@ class MultiStreamExample:
     audio_decoder_positions: torch.Tensor
     audio_targets: dict[str, torch.Tensor]
     audio_target_masks: dict[str, torch.Tensor]
+    audio_present_masks: dict[str, torch.Tensor]
 
 
 @dataclass
@@ -167,6 +172,10 @@ class MultiStreamExampleBuilder:
                 name: target_frame_masks[name][audio_decoder_positions]
                 for name in self.audio_decoder_stream_names
             },
+            audio_present_masks={
+                name: target_frames.streams[name].present_frame_mask[audio_decoder_positions]
+                for name in self.audio_decoder_stream_names
+            },
         )
 
 
@@ -193,8 +202,8 @@ class PackedMultiStreamBatch:
     - ``stream_inputs``: values of each stream other than the text at its positions, window
       after window.
     - ``audio_decoder_token_indices``: positions in the row that predict the audio.
-    - ``audio_targets``, ``audio_target_masks``: as in ``MultiStreamExample``, window after
-      window.
+    - ``audio_targets``, ``audio_target_masks``, ``audio_present_masks``: as in
+      ``MultiStreamExample``, window after window.
     """
 
     input_ids: torch.Tensor
@@ -208,6 +217,7 @@ class PackedMultiStreamBatch:
     audio_decoder_token_indices: torch.Tensor
     audio_targets: dict[str, torch.Tensor]
     audio_target_masks: dict[str, torch.Tensor]
+    audio_present_masks: dict[str, torch.Tensor]
 
     @classmethod
     def build(cls, examples: list[MultiStreamExample], pad_to_multiple: int) -> Self:
@@ -304,6 +314,10 @@ class PackedMultiStreamBatch:
             },
             audio_target_masks={
                 name: torch.cat([example.audio_target_masks[name] for example in examples])
+                for name in audio_decoder_stream_names
+            },
+            audio_present_masks={
+                name: torch.cat([example.audio_present_masks[name] for example in examples])
                 for name in audio_decoder_stream_names
             },
         )
