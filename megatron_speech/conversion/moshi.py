@@ -67,7 +67,8 @@ class MoshiConfigReader:
             ``card``, ``depformer_dim``, ``depformer_num_heads`` or ``depformer_num_layers``
             that is not an int, a ``depformer_dim_feedforward`` that is neither a positive int nor
             None, a ``dep_q`` outside 1 to ``n_q``, ``delays`` that are not ``n_q + 1`` ints, a
-            ``hidden_scale`` that is not a number or a ``max_period`` that is not a whole number.
+            ``hidden_scale`` that is not a positive number or a ``max_period`` that is not a whole
+            number.
         """
 
         def check_values() -> None:
@@ -140,8 +141,12 @@ class MoshiConfigReader:
                     f"dep_q must be from 1 to n_q={lm_config['n_q']}, got {lm_config['dep_q']}"
                 )
             hidden_scale = lm_config.get("hidden_scale")
-            if isinstance(hidden_scale, bool) or not isinstance(hidden_scale, int | float):
-                raise ValueError(f"hidden_scale must be a number, got {hidden_scale!r}")
+            if (
+                isinstance(hidden_scale, bool)
+                or not isinstance(hidden_scale, int | float)
+                or hidden_scale <= 0
+            ):
+                raise ValueError(f"hidden_scale must be a positive number, got {hidden_scale!r}")
             max_period = lm_config.get("max_period")
             if (
                 isinstance(max_period, bool)

@@ -278,6 +278,7 @@ def test_ffn_size_matches_moshi(hidden_scale: float) -> None:
         ("context", None),
         ("dim", 64.0),
         ("hidden_scale", "4"),
+        ("hidden_scale", 0),
         ("card", "2048"),
         ("dep_q", 0),
         ("dep_q", 17),
