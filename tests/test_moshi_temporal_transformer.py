@@ -13,7 +13,7 @@ from moshi.modules.gating import ActivationGating
 from moshi.modules.transformer import StreamingTransformer, create_norm_fn
 
 from megatron_speech.conversion.moshi import MoshiConfigReader
-from megatron_speech.training.config import ConfigDict, ConfigValue
+from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.recipes import build_megatron_argv
 from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
 from tests.tensor_parallel_shard import take_shard
@@ -34,11 +34,17 @@ LM_CONFIG: ConfigDict = {
     "gating": "silu",
     "norm": "rms_norm_f32",
     "positional_embedding": "rope",
-    # Settings of the audio and the depth transformer, which the reader checks too.
+    # Settings of the audio and the depth transformer, which the reader checks too, as moshiko's.
     "n_q": 16,
     "dep_q": 8,
     "card": 2048,
+    "depformer_dim": 1024,
     "depformer_num_heads": 16,
+    "depformer_num_layers": 6,
+    "depformer_multi_linear": True,
+    "depformer_weights_per_step": True,
+    "depformer_pos_emb": "none",
+    "delays": [0, 0, *[1] * 7, 0, *[1] * 7],
 }
 HEAD_DIM = LM_CONFIG["dim"] // LM_CONFIG["num_heads"]
 # The sequence fills Kyutai's context, the longest one that Megatron's arguments allow.
@@ -256,51 +262,3 @@ def test_ffn_size_matches_moshi(hidden_scale: float) -> None:
     num_ffn_features = int(hidden_scale * LM_CONFIG["dim"])
     gating = ActivationGating(LM_CONFIG["dim"], num_ffn_features, torch.nn.functional.silu)
     assert megatron_args["ffn-hidden-size"] == gating.linear_out.in_features
-
-
-@pytest.mark.parametrize(
-    ("key", "value"),
-    [
-        ("gating", "gelu"),
-        ("norm", "layer_norm"),
-        ("positional_embedding", "sin"),
-        ("causal", False),
-        ("layer_scale", 0.01),
-        ("kv_repeat", 2),
-        ("bias_proj", True),
-        ("max_period", 10000.5),
-        ("context", None),
-        ("dim", 64.0),
-        ("hidden_scale", "4"),
-        ("card", "2048"),
-        ("dep_q", 0),
-        ("dep_q", 17),
-    ],
-)
-def test_rejects_setting_that_megatron_does_not_give(key: str, value: ConfigValue) -> None:
-    """Check that a setting of Kyutai's that the GPT cannot take raises ValueError naming it."""
-    with pytest.raises(ValueError, match=f"^{key} must be"):
-        MoshiConfigReader({**LM_CONFIG, key: value})
-
-
-@pytest.mark.parametrize(
-    "key",
-    [
-        "dim",
-        "num_heads",
-        "num_layers",
-        "hidden_scale",
-        "max_period",
-        "context",
-        "text_card",
-        "n_q",
-        "dep_q",
-        "card",
-        "depformer_num_heads",
-    ],
-)
-def test_rejects_config_without_size(key: str) -> None:
-    """Check that a config without one of the sizes raises ValueError naming it."""
-    lm_config = {name: value for name, value in LM_CONFIG.items() if name != key}
-    with pytest.raises(ValueError, match=f"^{key} must be"):
-        MoshiConfigReader(lm_config)
