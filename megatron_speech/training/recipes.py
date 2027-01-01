@@ -38,8 +38,9 @@ from megatron_speech.conversion.bridge import MappingBridge
 from megatron_speech.conversion.moshi import MoshiConfigReader
 from megatron_speech.conversion.peft_adapter import PeftAdapterConverter
 from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
-from megatron_speech.data.dataset import AudioTextDataset
+from megatron_speech.data.dataset import AudioTextDataset, PackedRowDataset
 from megatron_speech.data.moshi import MoshiDataConfig
+from megatron_speech.data.multi_stream_dataset import MultiStreamDataset
 from megatron_speech.data.provider import PackedRowDatasetsProvider, SharDataConfig
 from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
 from megatron_speech.models.moshi import STREAM_ENCODER_ARGUMENT
@@ -189,7 +190,48 @@ class GPTRecipe(Recipe):
         return {"get_embedding_ranks": pretrain_gpt.get_embedding_ranks}
 
 
-class SpeechLLMRecipe(Recipe):
+class PackedRowRecipe(Recipe):
+    """Base of the recipes whose micro-batches are the packed rows of lhotse Shar shards.
+
+    Subclasses set ``data_config`` and build the dataset of the rows in ``build_dataset``.
+    """
+
+    data_config: SharDataConfig
+
+    def build_dataset(self, pad_to_multiple: int) -> PackedRowDataset:
+        """Build the dataset that turns the cuts of a micro-batch into a packed row.
+
+        Parameters
+        ----------
+        pad_to_multiple
+            Multiple that each example is padded to in a packed row.
+        """
+        raise NotImplementedError
+
+    def get_datasets_provider(self) -> PackedRowDatasetsProvider:
+        """Return the provider of the packed rows of the Shar shards that ``data`` names."""
+        run_config = get_run_config()
+        transformer_config = run_config.model.transformer
+        validation_config = run_config.validation
+        num_rows_per_evaluation_step = (
+            validation_config.eval_global_batch_size // run_config.get_batch_parallel_size()
+        )
+        return PackedRowDatasetsProvider(
+            self.data_config,
+            self.build_dataset(
+                # With sequence parallelism, each packed row is split over the tensor parallel
+                # ranks.
+                transformer_config.tensor_model_parallel_size
+                if transformer_config.sequence_parallel
+                else 1
+            ),
+            num_microbatches_per_evaluation=(
+                validation_config.eval_iters * num_rows_per_evaluation_step
+            ),
+        )
+
+
+class SpeechLLMRecipe(PackedRowRecipe):
     """Recipe that trains a speech LLM from a Hugging Face checkpoint of Qwen3-ASR.
 
     - Shape: the components and the LLM of ``model.hf_checkpoint``; the values that the run
@@ -359,35 +401,17 @@ class SpeechLLMRecipe(Recipe):
             }
         )
 
-    def get_datasets_provider(self) -> PackedRowDatasetsProvider:
-        """Return the provider of the packed rows of the Shar shards that ``data`` names."""
-        run_config = get_run_config()
-        transformer_config = run_config.model.transformer
-        validation_config = run_config.validation
-        num_rows_per_evaluation_step = (
-            validation_config.eval_global_batch_size // run_config.get_batch_parallel_size()
-        )
-        return PackedRowDatasetsProvider(
-            self.data_config,
-            AudioTextDataset(
-                Qwen3ASRExampleBuilder(
-                    self.processor,
-                    self.build_log_mel_config(),
-                    run_config.model.encoder_config,
-                    self.language,
-                    self.force_language,
-                ),
-                # With sequence parallelism, each packed row is split over the tensor parallel
-                # ranks.
-                pad_to_multiple=(
-                    transformer_config.tensor_model_parallel_size
-                    if transformer_config.sequence_parallel
-                    else 1
-                ),
+    def build_dataset(self, pad_to_multiple: int) -> AudioTextDataset:
+        """Build the dataset of the utterances, tokenized with the checkpoint's processor."""
+        return AudioTextDataset(
+            Qwen3ASRExampleBuilder(
+                self.processor,
+                self.build_log_mel_config(),
+                get_run_config().model.encoder_config,
+                self.language,
+                self.force_language,
             ),
-            num_microbatches_per_evaluation=(
-                validation_config.eval_iters * num_rows_per_evaluation_step
-            ),
+            pad_to_multiple,
         )
 
     def get_forward_step(self) -> ForwardStep:
@@ -399,7 +423,7 @@ class SpeechLLMRecipe(Recipe):
         return {"build_tokenizer": False}
 
 
-class MoshiRecipe(Recipe):
+class MoshiRecipe(PackedRowRecipe):
     """Recipe that trains Moshi, Kyutai's model of speech and text, from random weights.
 
     - Shape: the ``LMModel`` settings of a Kyutai checkpoint in ``model.lm_config``.
@@ -455,8 +479,8 @@ class MoshiRecipe(Recipe):
         def check_window_length() -> None:
             """Raise ValueError for a window longer than the steps that Moshi attends to."""
             max_frames = self.moshi_data_config.windows.max_frames
-            num_window_positions = self.moshi_data_config.build_dataset(
-                self.stream_config, pad_to_multiple=1
+            num_window_positions = self.build_dataset(
+                pad_to_multiple=1
             ).windowing.count_window_frames(range(max_frames))
             context = model_section["lm_config"]["context"]
             if num_window_positions > context:
@@ -526,30 +550,9 @@ class MoshiRecipe(Recipe):
             **self.loss_weights,
         )
 
-    def get_datasets_provider(self) -> PackedRowDatasetsProvider:
-        """Return the provider of the packed rows of the windows of the Shar shards."""
-        run_config = get_run_config()
-        transformer_config = run_config.model.transformer
-        validation_config = run_config.validation
-        num_rows_per_evaluation_step = (
-            validation_config.eval_global_batch_size // run_config.get_batch_parallel_size()
-        )
-        return PackedRowDatasetsProvider(
-            self.data_config,
-            self.moshi_data_config.build_dataset(
-                self.stream_config,
-                # With sequence parallelism, each packed row is split over the tensor parallel
-                # ranks.
-                pad_to_multiple=(
-                    transformer_config.tensor_model_parallel_size
-                    if transformer_config.sequence_parallel
-                    else 1
-                ),
-            ),
-            num_microbatches_per_evaluation=(
-                validation_config.eval_iters * num_rows_per_evaluation_step
-            ),
-        )
+    def build_dataset(self, pad_to_multiple: int) -> MultiStreamDataset:
+        """Build the dataset of the windows of the dialogues, with the streams of the model."""
+        return self.moshi_data_config.build_dataset(self.stream_config, pad_to_multiple)
 
     def get_forward_step(self) -> ForwardStep:
         """Return the forward step that passes the codes of each codebook stream to its table."""

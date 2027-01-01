@@ -240,7 +240,7 @@ def calc_first_step_losses(recipe: MoshiRecipe, moshi: MultiStreamMimoModel) -> 
     """
     provider = PackedRowDatasetsProvider(
         recipe.data_config,
-        recipe.moshi_data_config.build_dataset(recipe.stream_config, pad_to_multiple=1),
+        recipe.build_dataset(pad_to_multiple=1),
         num_microbatches_per_evaluation=1,
     )
     forward_step = MultiStreamForwardStep(
