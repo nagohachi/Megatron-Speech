@@ -318,21 +318,29 @@ def save_initial_kyutai_checkpoint(
     return kyutai_dir
 
 
+@WITH_DTYPES
+@pytest.mark.parametrize("training_tensor_parallel_size", [1, 2], ids=["tp1", "tp2"])
 def test_training_starts_from_kyutai_weights(
-    train_moshi: Callable[..., str], kyutai_dir: Path, tmp_path: Path
+    train_moshi: Callable[..., str],
+    kyutai_dir: Path,
+    dtype: torch.dtype,
+    training_tensor_parallel_size: int,
+    tmp_path: Path,
 ) -> None:
-    """Check that a TP=2 step with a learning rate of 0 keeps the weights of the Kyutai checkpoint.
+    """Check that a step with a learning rate of 0 keeps the weights of the Kyutai checkpoint.
 
-    The checkpoint of the step is written back in Kyutai's format with the export command.
+    The checkpoint of the step is written back in Kyutai's format with the export command. In
+    bf16, the weights are the checkpoint's rounded to bf16.
     """
-    if torch.cuda.device_count() < 2:
+    if torch.cuda.device_count() < training_tensor_parallel_size:
         pytest.skip("needs a GPU for each tensor parallel rank")
     train_moshi(
         f"model.kyutai_checkpoint={kyutai_dir}",
         "megatron.train-iters=1",
         "megatron.lr=0.0",
+        f"megatron.bf16={dtype == torch.bfloat16}",
         f"megatron.save={tmp_path / 'megatron'}",
-        tensor_parallel_size=2,
+        tensor_parallel_size=training_tensor_parallel_size,
     )
     command = [sys.executable, "-m", "torch.distributed.run", "--standalone"]
     command += ["--nproc-per-node", "1", "-m", "megatron_speech.conversion.export"]
@@ -344,7 +352,7 @@ def test_training_starts_from_kyutai_weights(
     changed_names = [
         name
         for name, weight in initial_weights.items()
-        if not torch.equal(exported_weights[name], weight)
+        if not torch.equal(exported_weights[name], weight.to(dtype))
     ]
     assert not changed_names
 
