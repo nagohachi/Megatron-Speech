@@ -115,7 +115,7 @@ def build_run_config(shar_dir: Path) -> ConfigDict:
     }
 
 
-@pytest.fixture(name="run_training", scope="module")
+@pytest.fixture(name="train_moshi", scope="module")
 def build_training_command(
     run_config: ConfigDict, tmp_path_factory: pytest.TempPathFactory
 ) -> Callable[..., str]:
@@ -127,7 +127,7 @@ def build_training_command(
     config_path = tmp_path_factory.mktemp("run") / "run.yaml"
     config_path.write_text(yaml.safe_dump(run_config))
 
-    def run_training(*overrides: str, tensor_parallel_size: int) -> str:
+    def train_moshi(*overrides: str, tensor_parallel_size: int) -> str:
         """Train with ``overrides`` and return what the training logs."""
         command = [sys.executable, "-m", "torch.distributed.run", "--standalone"]
         command += ["--nproc-per-node", str(tensor_parallel_size)]
@@ -139,7 +139,7 @@ def build_training_command(
         assert process.returncode == 0, process.stdout[-5000:]
         return process.stdout
 
-    return run_training
+    return train_moshi
 
 
 def read_step_losses(log: str) -> list[dict[str, float]]:
@@ -168,7 +168,7 @@ class FirstStep:
 
 @pytest.fixture(name="first_step")
 def train_first_step(
-    run_training: Callable[..., str],
+    train_moshi: Callable[..., str],
     dtype: torch.dtype,
     training_tensor_parallel_size: int,
     tmp_path: Path,
@@ -176,7 +176,7 @@ def train_first_step(
     """Train one step with a learning rate of 0 and save the checkpoint after it."""
     if torch.cuda.device_count() < training_tensor_parallel_size:
         pytest.skip("needs a GPU for each tensor parallel rank")
-    log = run_training(
+    log = train_moshi(
         "megatron.train-iters=1",
         "megatron.lr=0.0",
         f"megatron.bf16={dtype == torch.bfloat16}",
@@ -282,11 +282,11 @@ def test_first_loss_matches_model_on_one_rank(
     assert all(error < TOLERANCES[dtype] for error in errors.values()), errors
 
 
-def test_training_lowers_loss(run_training: Callable[..., str]) -> None:
+def test_training_lowers_loss(train_moshi: Callable[..., str]) -> None:
     """Check that TP=2 training in bf16 logs finite losses and lowers the text and audio losses."""
     if torch.cuda.device_count() < 2:
         pytest.skip("needs a GPU for each tensor parallel rank")
-    log = run_training(
+    log = train_moshi(
         f"megatron.train-iters={NUM_STEPS}", "megatron.bf16=True", tensor_parallel_size=2
     )
     step_losses = read_step_losses(log)
