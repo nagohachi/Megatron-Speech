@@ -129,9 +129,12 @@ def build_recording(text_token_ids: list[int], num_frames: int) -> AlignedStream
     values = {"text": torch.tensor(text_token_ids)[token_indices]}
     for name in AUDIO_STREAM_NAMES:
         values[name] = torch.randint(AUDIO_CARD, (num_frames,), generator=generator)
-    all_frames = torch.ones(num_frames, dtype=torch.bool)
+    full_frame_mask = torch.ones(num_frames, dtype=torch.bool)
     return AlignedStreams(
-        {name: FrameStream(stream, all_frames, all_frames) for name, stream in values.items()}
+        {
+            name: FrameStream(stream, full_frame_mask, full_frame_mask)
+            for name, stream in values.items()
+        }
     )
 
 
@@ -324,10 +327,10 @@ def test_losses_match_jmoshi(
 def test_loss_without_targets_is_zero(calculator: MoshiLossCalculator) -> None:
     """Check that a window whose streams are only inputs, such as a prompt, has losses of 0."""
     recording = build_recording([PAD, 5], MAX_WINDOW_FRAMES)
-    no_frames = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
+    empty_frame_mask = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
     prompt = AlignedStreams(
         {
-            name: replace(stream, target_frame_mask=no_frames)
+            name: replace(stream, target_frame_mask=empty_frame_mask)
             for name, stream in recording.streams.items()
         }
     )
@@ -340,10 +343,12 @@ def test_loss_without_targets_is_zero(calculator: MoshiLossCalculator) -> None:
 def test_absent_stream_is_no_input(calculator: MoshiLossCalculator) -> None:
     """Check that the values of the user's audio do not change the losses where it is absent."""
     recording = build_recording([PAD, 5], MAX_WINDOW_FRAMES)
-    no_frames = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
+    empty_frame_mask = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
     losses_of_values = []
     for value in (1, 2):
-        absent_stream = FrameStream(torch.full((MAX_WINDOW_FRAMES,), value), no_frames, no_frames)
+        absent_stream = FrameStream(
+            torch.full((MAX_WINDOW_FRAMES,), value), empty_frame_mask, empty_frame_mask
+        )
         user_streams = dict.fromkeys(AUDIO_STREAM_NAMES[NUM_CODEBOOKS:], absent_stream)
         losses_of_values.append(
             calc_losses_of_windows(
