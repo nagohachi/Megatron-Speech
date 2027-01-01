@@ -165,36 +165,6 @@ def pad_and_stack(windows: list[torch.Tensor]) -> torch.Tensor:
     )
 
 
-def calc_mean_as_kyutai(
-    logits: torch.Tensor, targets: torch.Tensor, mask: torch.Tensor, weights: torch.Tensor
-) -> float:
-    """Average the cross entropy as Kyutai's ``compute_loss_with_mask``.
-
-    Parameters
-    ----------
-    logits
-        ``[window, stream, frame, token]`` logits, aligned with ``targets``.
-    targets
-        ``[window, stream, frame]`` token ids.
-    mask
-        ``[window, stream, frame]`` bool, False where there is no target.
-    weights
-        ``[window, stream, frame]`` weights of the targets, read only where ``mask`` is True.
-
-    Returns
-    -------
-    float
-        Sum of the weighted cross entropies of the targets, divided by the sum of their weights.
-    """
-    weights = (weights * mask).flatten()
-    targets = targets.where(mask, 0).flatten()
-    losses = torch.nn.functional.cross_entropy(
-        logits.flatten(0, -2).float(), targets, reduction="none"
-    )
-    # LMModel.forward gives NaN logits where there is no target.
-    return (losses.where(weights > 0, 0) * weights).sum().item() / weights.sum().item()
-
-
 def split_windows_as_kyutai(recording_codes: torch.Tensor) -> torch.Tensor:
     """Split a recording into a batch of windows as Kyutai's moshi-finetune, before the delay.
 
@@ -227,6 +197,36 @@ def run_kyutai_training_code(lm_model: LMModel, codes: torch.Tensor) -> MoshiLos
         windows. PAD and EPAD have ``PADDING_WEIGHT``, the first codebook has
         ``FIRST_CODEBOOK_WEIGHT``, and the other targets have 1.
     """
+
+    def calc_weighted_mean(
+        logits: torch.Tensor, targets: torch.Tensor, mask: torch.Tensor, weights: torch.Tensor
+    ) -> float:
+        """Average the cross entropy as Kyutai's ``compute_loss_with_mask``.
+
+        Parameters
+        ----------
+        logits
+            ``[window, stream, frame, token]`` logits, aligned with ``targets``.
+        targets
+            ``[window, stream, frame]`` token ids.
+        mask
+            ``[window, stream, frame]`` bool, False where there is no target.
+        weights
+            ``[window, stream, frame]`` weights of the targets, read only where ``mask`` is True.
+
+        Returns
+        -------
+        float
+            Sum of the weighted cross entropies of the targets, divided by the sum of their weights.
+        """
+        weights = (weights * mask).flatten()
+        targets = targets.where(mask, 0).flatten()
+        losses = torch.nn.functional.cross_entropy(
+            logits.flatten(0, -2).float(), targets, reduction="none"
+        )
+        # LMModel.forward gives NaN logits where there is no target.
+        return (losses.where(weights > 0, 0) * weights).sum().item() / weights.sum().item()
+
     with torch.no_grad():
         output = lm_model(codes)
     text_targets, audio_targets = codes[:, :1], codes[:, 1 : NUM_CODEBOOKS + 1]
@@ -235,8 +235,8 @@ def run_kyutai_training_code(lm_model: LMModel, codes: torch.Tensor) -> MoshiLos
     audio_weights = torch.ones(audio_targets.shape)
     audio_weights[:, 0] = FIRST_CODEBOOK_WEIGHT
     return MoshiLosses(
-        calc_mean_as_kyutai(output.text_logits, text_targets, output.text_mask, text_weights),
-        calc_mean_as_kyutai(output.logits, audio_targets, output.mask, audio_weights),
+        calc_weighted_mean(output.text_logits, text_targets, output.text_mask, text_weights),
+        calc_weighted_mean(output.logits, audio_targets, output.mask, audio_weights),
     )
 
 
