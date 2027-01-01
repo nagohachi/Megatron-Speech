@@ -22,6 +22,7 @@ from megatron_speech.models.language_model import (
     build_language_model_spec,
 )
 from megatron_speech.models.multi_stream import MultiStreamMimoModel
+from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.multi_stream_step import StreamEncoderArgument
 
 # Encoder of each codebook stream and the argument that takes its codes. Parameter names
@@ -42,6 +43,8 @@ class MoshiConfig(SpeechModelConfig):
     - ``num_text_output_tokens``: text tokens that the LLM's output predicts, Kyutai's
       ``text_card``, one fewer than the input tokens.
     - ``text_loss_weight`` and ``audio_loss_weight``: weights of the two losses in the total.
+    - ``lm_config``: the ``LMModel`` settings of Kyutai that the other fields were built from,
+      kept in the checkpoint to write the weights back in Kyutai's format.
 
     Megatron's training loop builds the model from this config with ``MoshiBuilder``.
     """
@@ -51,6 +54,7 @@ class MoshiConfig(SpeechModelConfig):
     decoder_config: MoshiDepthDecoderConfig
     user_stream_names: list[str]
     num_text_output_tokens: int
+    lm_config: ConfigDict
     text_loss_weight: float = 1.0
     audio_loss_weight: float = 1.0
 
