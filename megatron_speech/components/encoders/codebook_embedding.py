@@ -27,9 +27,13 @@ class CodebookEmbeddingConfig:
 
     def __post_init__(self) -> None:
         """Raise ValueError for a number below 1."""
-        for name in ("num_codes", "make_vocab_size_divisible_by"):
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name} must be at least 1, got {getattr(self, name)}")
+        if self.num_codes < 1:
+            raise ValueError(f"num_codes must be at least 1, got {self.num_codes}")
+        if self.make_vocab_size_divisible_by < 1:
+            raise ValueError(
+                "make_vocab_size_divisible_by must be at least 1, got "
+                f"{self.make_vocab_size_divisible_by}"
+            )
 
 
 class CodebookEmbedding(MegatronModule):
