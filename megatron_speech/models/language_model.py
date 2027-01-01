@@ -6,11 +6,15 @@ from megatron.core.extensions.transformer_engine import TELMHeadColumnParallelLi
 from megatron.core.inference.contexts import BaseInferenceContext
 from megatron.core.models.gpt import GPTModel
 from megatron.core.packed_seq_params import PackedSeqParams
+from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel import (
     ColumnParallelLinear,
     gather_from_sequence_parallel_region,
 )
 from megatron.core.transformer import TransformerConfig
+from megatron.core.transformer.spec_utils import ModuleSpec
+from megatron.training.models.gpt import GPTModelConfig, default_layer_spec
+from megatron.training.vocab_utils import calculate_padded_vocab_size
 
 
 class OutputProcessorArguments(TypedDict):
@@ -212,3 +216,45 @@ class MultiStreamLanguageModel(TargetLossLanguageModel):
             mtp_input_mask=mtp_input_mask,
             output_processor=return_last_layer_output,
         )
+
+
+def build_language_model_spec(
+    llm_config: GPTModelConfig,
+    language_model_class: type[TargetLossLanguageModel],
+    pg_collection: ProcessGroupCollection,
+) -> ModuleSpec:
+    """Build the spec of the LLM of a ``MimoModel`` from the fields of ``llm_config``.
+
+    The speech LLM takes ``SpeechLanguageModel`` and the multi-stream model
+    ``MultiStreamLanguageModel``.
+    """
+    transformer_config = llm_config.transformer
+    vocab_size = llm_config.vocab_size
+    if llm_config.should_pad_vocab:
+        vocab_size = calculate_padded_vocab_size(
+            vocab_size,
+            llm_config.make_vocab_size_divisible_by,
+            transformer_config.tensor_model_parallel_size,
+        )
+    return ModuleSpec(
+        module=language_model_class,
+        params={
+            "config": transformer_config,
+            "transformer_layer_spec": default_layer_spec(llm_config, vp_stage=None),
+            "vocab_size": vocab_size,
+            "max_sequence_length": llm_config.seq_length,
+            "fp16_lm_cross_entropy": llm_config.fp16_lm_cross_entropy,
+            "logit_dtype": llm_config.logit_dtype,
+            "parallel_output": llm_config.parallel_output,
+            "share_embeddings_and_output_weights": llm_config.share_embeddings_and_output_weights,
+            "position_embedding_type": llm_config.position_embedding_type,
+            "rotary_percent": llm_config.rotary_percent,
+            "rotary_base": llm_config.rotary_base,
+            "rope_scaling": llm_config.rope_scaling,
+            "rope_scaling_factor": llm_config.rope_scaling_factor,
+            "seq_len_interpolation_factor": llm_config.seq_len_interpolation_factor,
+            # MimoModel scatters the merged embeddings over the sequence parallel ranks.
+            "scatter_embedding_sequence_parallel": False,
+            "pg_collection": pg_collection,
+        },
+    )

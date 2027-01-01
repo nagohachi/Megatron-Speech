@@ -9,8 +9,7 @@ from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.transformer import MegatronModule, TransformerConfig
 from megatron.core.transformer.spec_utils import ModuleSpec
 from megatron.training.models.base import ModelConfig
-from megatron.training.models.gpt import GPTModelBuilder, GPTModelConfig, default_layer_spec
-from megatron.training.vocab_utils import calculate_padded_vocab_size
+from megatron.training.models.gpt import GPTModelBuilder, GPTModelConfig
 
 from megatron_speech.components.registry import (
     ENCODERS,
@@ -18,7 +17,7 @@ from megatron_speech.components.registry import (
     EncoderConfig,
     ProjectorConfig,
 )
-from megatron_speech.models.language_model import SpeechLanguageModel
+from megatron_speech.models.language_model import SpeechLanguageModel, build_language_model_spec
 from megatron_speech.peft.lora import LoRAConfig, apply_lora
 from megatron_speech.training.config import ConfigDict
 
@@ -277,43 +276,11 @@ def build_speech_llm(config: SpeechLLMConfig, pg_collection: ProcessGroupCollect
             },
         )
 
-    def build_language_model_spec() -> ModuleSpec:
-        """Build the spec of the LLM from the fields of ``config.llm_config``."""
-        vocab_size = llm_config.vocab_size
-        if llm_config.should_pad_vocab:
-            vocab_size = calculate_padded_vocab_size(
-                vocab_size,
-                llm_config.make_vocab_size_divisible_by,
-                transformer_config.tensor_model_parallel_size,
-            )
-        return ModuleSpec(
-            module=SpeechLanguageModel,
-            params={
-                "config": transformer_config,
-                "transformer_layer_spec": default_layer_spec(llm_config, vp_stage=None),
-                "vocab_size": vocab_size,
-                "max_sequence_length": llm_config.seq_length,
-                "fp16_lm_cross_entropy": llm_config.fp16_lm_cross_entropy,
-                "logit_dtype": llm_config.logit_dtype,
-                "parallel_output": llm_config.parallel_output,
-                "share_embeddings_and_output_weights": (
-                    llm_config.share_embeddings_and_output_weights
-                ),
-                "position_embedding_type": llm_config.position_embedding_type,
-                "rotary_percent": llm_config.rotary_percent,
-                "rotary_base": llm_config.rotary_base,
-                "rope_scaling": llm_config.rope_scaling,
-                "rope_scaling_factor": llm_config.rope_scaling_factor,
-                "seq_len_interpolation_factor": llm_config.seq_len_interpolation_factor,
-                # MimoModel scatters the merged embeddings over the sequence parallel ranks.
-                "scatter_embedding_sequence_parallel": False,
-                "pg_collection": pg_collection,
-            },
-        )
-
     check_config()
     mimo_config = MimoModelConfig(
-        language_model_spec=build_language_model_spec(),
+        language_model_spec=build_language_model_spec(
+            llm_config, SpeechLanguageModel, pg_collection
+        ),
         modality_submodules_spec={AUDIO_MODALITY: build_audio_spec()},
         special_token_ids={AUDIO_MODALITY: config.audio_token_id},
         kv_format="thd",
