@@ -72,6 +72,7 @@ def test_builds_config_from_section(section: ConfigDict, data_config: MoshiDataC
         ({"text_tokenizer": None}, r"data\.text_tokenizer must be the path"),
         ({"channel": 1}, r"data has no settings \['channel'\]"),
         ({"moshi_channel": 2}, "moshi_channel must be 0 or 1, got 2"),
+        ({"moshi_channel": True}, r"data\.moshi_channel must be an int, got True"),
         ({"moshi_channel": "1"}, r"data\.moshi_channel must be an int, got '1'"),
         ({"padding_weight": "0.5"}, r"data\.padding_weight must be a number, got '0\.5'"),
         (
@@ -91,6 +92,12 @@ def test_rejects_invalid_setting(changed_settings: ConfigDict, message: str) -> 
     """Check that a setting that is unknown or of the wrong kind raises ValueError naming it."""
     with pytest.raises(ValueError, match=message):
         MoshiDataConfig.build({**JMOSHI_SECTION, **changed_settings})
+
+
+def test_rejects_bool_channel() -> None:
+    """Check that a config built in code rejects True, which equals channel 1."""
+    with pytest.raises(ValueError, match="moshi_channel must be 0 or 1, got True"):
+        replace(JMOSHI_DATA_CONFIG, moshi_channel=True)
 
 
 def test_builds_delay_of_each_stream() -> None:

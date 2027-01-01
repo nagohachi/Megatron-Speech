@@ -140,7 +140,8 @@ class MoshiDataConfig:
 
     def __post_init__(self) -> None:
         """Raise ValueError for a channel other than the two of a dialogue."""
-        if self.moshi_channel not in (0, 1):
+        # True equals 1, and would be taken as channel 1.
+        if isinstance(self.moshi_channel, bool) or self.moshi_channel not in (0, 1):
             raise ValueError(f"moshi_channel must be 0 or 1, got {self.moshi_channel!r}")
 
     @classmethod
