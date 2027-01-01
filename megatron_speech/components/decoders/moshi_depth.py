@@ -311,14 +311,32 @@ class MoshiDepthDecoder(MegatronModule):
         depth_config = decoder_config.depth_config
         tp_size = llm_config.tensor_model_parallel_size
         row_multiple = decoder_config.make_vocab_size_divisible_by
-        for name, value in (
-            ("audio_vocab_size", depth_config.audio_vocab_size),
-            ("make_vocab_size_divisible_by", row_multiple),
-        ):
-            if value % tp_size:
-                raise ValueError(
-                    f"{name}={value} cannot be split over {tp_size} tensor parallel ranks"
-                )
+
+        def check_config() -> None:
+            """Raise ValueError for output layers or tables that ``tp_size`` ranks cannot split."""
+            for name, value in (
+                ("audio_vocab_size", depth_config.audio_vocab_size),
+                ("make_vocab_size_divisible_by", row_multiple),
+            ):
+                if value % tp_size:
+                    raise ValueError(
+                        f"{name}={value} cannot be split over {tp_size} tensor parallel ranks"
+                    )
+
+        def build_table(num_codes: int) -> VocabParallelEmbedding:
+            """Build the table of ``num_codes`` codes and Moshi's initial token, the last row.
+
+            The rows are padded to a multiple of ``row_multiple``.
+            """
+            return VocabParallelEmbedding(
+                math.ceil((num_codes + 1) / row_multiple) * row_multiple,
+                depth_config.hidden_size,
+                init_method=config.init_method,
+                config=config,
+                tp_group=self.tp_group,
+            )
+
+        check_config()
         depth_transformer = MoshiDepthTransformer(depth_config, llm_config, pg_collection)
         config = depth_transformer.config
         super().__init__(config=config)
@@ -338,24 +356,11 @@ class MoshiDepthDecoder(MegatronModule):
             is_expert=False,
             tp_group=self.tp_group,
         )
-        # The last row of each table is the embedding of Moshi's initial token.
-        build_table = partial(
-            VocabParallelEmbedding,
-            embedding_dim=depth_config.hidden_size,
-            init_method=config.init_method,
-            config=config,
-            tp_group=self.tp_group,
-        )
         self.input_projections = build_linear(depth_config.input_size, depth_config.hidden_size)
-        self.text_embed_tokens = build_table(
-            math.ceil((depth_config.vocab_size + 1) / row_multiple) * row_multiple
-        )
+        self.text_embed_tokens = build_table(depth_config.vocab_size)
         # The last codebook is no input, since no codebook comes after it.
         self.embed_tokens = ShardedModuleList(
-            build_table(
-                math.ceil((depth_config.audio_vocab_size + 1) / row_multiple) * row_multiple
-            )
-            for _ in range(num_codebooks - 1)
+            build_table(depth_config.audio_vocab_size) for _ in range(num_codebooks - 1)
         )
         self.depth_transformer = depth_transformer
         self.lm_heads = build_linear(depth_config.hidden_size, depth_config.audio_vocab_size)
