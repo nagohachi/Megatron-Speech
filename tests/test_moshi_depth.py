@@ -66,10 +66,10 @@ def build_depth_transformer(dtype: torch.dtype, tensor_parallel_size: int) -> Mo
     ).cuda()
 
 
-def list_reference_shards(
+def calc_reference_shards(
     reference_tensors: dict[str, torch.Tensor],
 ) -> dict[str, torch.Tensor]:
-    """List the part of each reference tensor that this rank holds, by the names under test.
+    """Calculate the part of each reference tensor that this rank holds, by the names under test.
 
     Parameters
     ----------
@@ -119,7 +119,7 @@ def load_reference_weights_into_depth_transformer(
     """Build the depth transformer under test with this rank's part of the reference weights."""
     depth_transformer = build_depth_transformer(dtype, tensor_parallel_size)
     parameters = dict(depth_transformer.named_parameters())
-    shards = list_reference_shards(dict(reference_transformer.named_parameters()))
+    shards = calc_reference_shards(dict(reference_transformer.named_parameters()))
     assert parameters.keys() == shards.keys()
     with torch.no_grad():
         for name, shard in shards.items():
@@ -178,7 +178,7 @@ def test_gradients_match_moshi(
     run_reference_transformer(reference_transformer, reference_hidden_states).backward(
         output_gradient
     )
-    reference_gradients = list_reference_shards(
+    reference_gradients = calc_reference_shards(
         {name: weight.grad for name, weight in reference_transformer.named_parameters()}
     )
     errors = {"input": calc_relative_error(hidden_states.grad, reference_hidden_states.grad)}
@@ -235,7 +235,7 @@ def test_checkpoint_loads_without_tensor_parallelism(
     depth_transformer.load_state_dict(
         dist_checkpointing.load(depth_transformer.sharded_state_dict(), str(checkpoint_dir))
     )
-    reference_weights = list_reference_shards(dict(reference_transformer.named_parameters()))
+    reference_weights = calc_reference_shards(dict(reference_transformer.named_parameters()))
     for name, weight in depth_transformer.named_parameters():
         assert torch.equal(weight, reference_weights[name]), name
 
