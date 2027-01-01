@@ -149,7 +149,11 @@ def save_checkpoint(reference: ScaledEmbedding, tensor_parallel_size: int, tmp_p
 def init_groups_without_tensor_parallelism(
     checkpoint_dir: Path, tensor_parallel_size: int
 ) -> Iterator[None]:
-    """Rebuild Megatron's process groups with TP=1 after the checkpoint is saved."""
+    """Rebuild Megatron's process groups with TP=1 after the checkpoint is saved.
+
+    ``checkpoint_dir`` is requested only for this order: saving needs the groups with TP over
+    all processes.
+    """
     parallel_state.destroy_model_parallel()
     parallel_state.initialize_model_parallel(tensor_model_parallel_size=1)
     model_parallel_cuda_manual_seed(1234)
