@@ -390,6 +390,8 @@ class KyutaiStateSource(StateSource):
         """Keep the checkpoint's weights and the number of positions that they stack."""
         self.source = source
         self.num_codebooks = num_codebooks
+        self.last_stacked_name: str | None = None
+        self.last_stacked: torch.Tensor | None = None
 
     def get_all_keys(self) -> list[str]:
         """Return the names of the weights, with the split names for the stacked ones."""
@@ -407,15 +409,26 @@ class KyutaiStateSource(StateSource):
         return keys
 
     def load_tensors(self, keys: list[str]) -> dict[str, torch.Tensor]:
-        """Load the weights of ``keys``, taking the rows of a split one from the stacked one."""
-        tensors = {}
+        """Load the weights of ``keys``, reading each stacked one once for its positions."""
+        other_keys = []
+        positions_by_name: dict[str, dict[str, int]] = {}
         for key in keys:
             match = SPLIT_WEIGHT_PATTERN.fullmatch(key)
             if match is None:
-                tensors.update(self.source.load_tensors([key]))
-                continue
-            stacked = self.source[f"{match[1]}{STACKED_WEIGHT_NAMES[match[2]]}"]
-            tensors[key] = stacked.view(self.num_codebooks, -1, stacked.size(1))[int(match[3])]
+                other_keys.append(key)
+            else:
+                stacked_name = f"{match[1]}{STACKED_WEIGHT_NAMES[match[2]]}"
+                positions_by_name.setdefault(stacked_name, {})[key] = int(match[3])
+        tensors = self.source.load_tensors(other_keys) if other_keys else {}
+        for stacked_name, positions in positions_by_name.items():
+            # Megatron-Bridge reads one key at a time, the positions of a weight one after
+            # another, so the last stacked weight is kept for the next positions.
+            if self.last_stacked_name != stacked_name:
+                self.last_stacked_name = stacked_name
+                self.last_stacked = self.source[stacked_name]
+            stacked = self.last_stacked
+            split = stacked.view(self.num_codebooks, -1, stacked.size(1))
+            tensors.update({key: split[position] for key, position in positions.items()})
         return tensors
 
     def save_generator(
