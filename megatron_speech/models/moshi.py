@@ -5,7 +5,6 @@ from megatron.core.models.mimo.config.base_configs import MimoModelConfig
 from megatron.core.models.mimo.submodules.audio import AudioModalitySubmodules
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.transformer.spec_utils import ModuleSpec
-from megatron.training.models.gpt import GPTModelBuilder
 
 from megatron_speech.components.decoders.moshi_depth import (
     MoshiDepthDecoder,
@@ -18,6 +17,7 @@ from megatron_speech.components.encoders.codebook_embedding import (
 from megatron_speech.data.multi_stream import TEXT_STREAM_NAME
 from megatron_speech.models.language_model import (
     MultiStreamLanguageModel,
+    SpeechModelBuilder,
     SpeechModelConfig,
     build_language_model_spec,
 )
@@ -162,22 +162,9 @@ def build_moshi(config: MoshiConfig, pg_collection: ProcessGroupCollection) -> M
     )
 
 
-class MoshiBuilder(GPTModelBuilder):
-    """Builder that Megatron's training loop makes from a ``MoshiConfig`` to get the model.
+class MoshiBuilder(SpeechModelBuilder):
+    """Builder that Megatron's training loop makes from a ``MoshiConfig`` to get the model."""
 
-    ``GPTModelBuilder.build_distributed_models`` runs the hooks of the config and wraps the model
-    that ``build_model`` returns.
-    """
-
-    def build_model(
-        self,
-        pg_collection: ProcessGroupCollection,
-        pre_process: bool | None = None,
-        post_process: bool | None = None,
-        vp_stage: int | None = None,
-    ) -> MultiStreamMimoModel:
-        """Build Moshi, which is whole on every rank whatever pipeline stage is given."""
-        model = build_moshi(self._model_config, pg_collection)
-        # The training loop reads the groups from the model; MimoModel does not keep them.
-        model.pg_collection = pg_collection
-        return model
+    def build_mimo_model(self, pg_collection: ProcessGroupCollection) -> MultiStreamMimoModel:
+        """Build Moshi."""
+        return build_moshi(self._model_config, pg_collection)

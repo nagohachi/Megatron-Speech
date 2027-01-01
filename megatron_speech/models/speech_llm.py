@@ -8,7 +8,7 @@ from megatron.core.models.mimo.submodules.audio import AudioModalitySubmodules
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.transformer import MegatronModule
 from megatron.core.transformer.spec_utils import ModuleSpec
-from megatron.training.models.gpt import GPTModelBuilder, GPTModelConfig
+from megatron.training.models.gpt import GPTModelConfig
 
 from megatron_speech.components.registry import (
     ENCODERS,
@@ -18,6 +18,7 @@ from megatron_speech.components.registry import (
 )
 from megatron_speech.models.language_model import (
     SpeechLanguageModel,
+    SpeechModelBuilder,
     SpeechModelConfig,
     build_language_model_spec,
 )
@@ -289,23 +290,9 @@ def _get_component_modules(model: MimoModel) -> dict[str, torch.nn.Module]:
     return {name: model.get_submodule(path) for name, path in COMPONENT_MODULE_NAMES.items()}
 
 
-class SpeechLLMBuilder(GPTModelBuilder):
-    """Builder that Megatron's training loop makes from a ``SpeechLLMConfig`` to get the model.
+class SpeechLLMBuilder(SpeechModelBuilder):
+    """Builder that Megatron's training loop makes from a ``SpeechLLMConfig`` to get the model."""
 
-    ``GPTModelBuilder.build_distributed_models`` runs the hooks of the config and wraps the model
-    that ``build_model`` returns. Of the config, it reads only the fields of every
-    ``ModelConfig`` and ``transformer``.
-    """
-
-    def build_model(
-        self,
-        pg_collection: ProcessGroupCollection,
-        pre_process: bool | None = None,
-        post_process: bool | None = None,
-        vp_stage: int | None = None,
-    ) -> MimoModel:
-        """Build the speech LLM, which is whole on every rank whatever pipeline stage is given."""
-        model = build_speech_llm(self._model_config, pg_collection)
-        # The training loop reads the groups from the model; MimoModel does not keep them.
-        model.pg_collection = pg_collection
-        return model
+    def build_mimo_model(self, pg_collection: ProcessGroupCollection) -> MimoModel:
+        """Build the speech LLM."""
+        return build_speech_llm(self._model_config, pg_collection)

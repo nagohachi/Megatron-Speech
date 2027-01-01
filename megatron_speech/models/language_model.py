@@ -6,6 +6,7 @@ import torch
 from megatron.core.extensions.transformer_engine import TELMHeadColumnParallelLinear
 from megatron.core.inference.contexts import BaseInferenceContext
 from megatron.core.models.gpt import GPTModel
+from megatron.core.models.mimo import MimoModel
 from megatron.core.packed_seq_params import PackedSeqParams
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel import (
@@ -15,7 +16,7 @@ from megatron.core.tensor_parallel import (
 from megatron.core.transformer import TransformerConfig
 from megatron.core.transformer.spec_utils import ModuleSpec
 from megatron.training.models.base import ModelConfig
-from megatron.training.models.gpt import GPTModelConfig, default_layer_spec
+from megatron.training.models.gpt import GPTModelBuilder, GPTModelConfig, default_layer_spec
 from megatron.training.vocab_utils import calculate_padded_vocab_size
 
 
@@ -53,6 +54,32 @@ class SpeechModelConfig(ModelConfig):
     def share_embeddings_and_output_weights(self) -> bool:
         """Whether the LLM's output layer uses the weights of its token embeddings."""
         return self.llm_config.share_embeddings_and_output_weights
+
+
+class SpeechModelBuilder(GPTModelBuilder):
+    """Base of the builders that Megatron's training loop makes from a ``SpeechModelConfig``.
+
+    ``GPTModelBuilder.build_distributed_models`` runs the hooks of the config and wraps the model
+    that ``build_model`` returns. Of the config, it reads only the fields of every
+    ``ModelConfig`` and ``transformer``. Subclasses build the model in ``build_mimo_model``.
+    """
+
+    def build_model(
+        self,
+        pg_collection: ProcessGroupCollection,
+        pre_process: bool | None = None,
+        post_process: bool | None = None,
+        vp_stage: int | None = None,
+    ) -> MimoModel:
+        """Build the model, which is whole on every rank whatever pipeline stage is given."""
+        model = self.build_mimo_model(pg_collection)
+        # The training loop reads the groups from the model; MimoModel does not keep them.
+        model.pg_collection = pg_collection
+        return model
+
+    def build_mimo_model(self, pg_collection: ProcessGroupCollection) -> MimoModel:
+        """Build the model of the config with the process groups of ``pg_collection``."""
+        raise NotImplementedError
 
 
 class OutputProcessorArguments(TypedDict):
