@@ -143,6 +143,7 @@ class MoshiLossCalculator:
         hidden_states, text_logits = self.lm_model.forward_text(codes[:, :, :-1])
         audio_logits = self.lm_model.forward_depformer_training(codes[:, :, 1:], hidden_states)
         targets = codes[0, :, 1:]
+        text_weights = example.loss_mask.to(self.lm_model.device).double()
 
         def sum_targets(
             logits: torch.Tensor, stream_targets: torch.Tensor, weights: torch.Tensor
@@ -169,7 +170,6 @@ class MoshiLossCalculator:
             weights = torch.full_like(codebook_targets, weight, dtype=torch.float64)
             return sum_targets(audio_logits[0, codebooks][mask], codebook_targets, weights)
 
-        text_weights = example.loss_mask.to(self.lm_model.device).double()
         is_padding = targets[0] == self.lm_model.text_padding_token_id
         is_end_of_padding = targets[0] == self.lm_model.end_of_text_padding_id
         return MoshiCrossEntropySums(
