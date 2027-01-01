@@ -115,7 +115,7 @@ pytestmark = [pytest.mark.gpu, WITH_DTYPES]
 
 @dataclass
 class ReferenceLosses:
-    """Text and audio losses of Kyutai's ``LMModel``, with their gradients."""
+    """Text and audio losses of Kyutai's ``LMModel``, which the gradient test backpropagates."""
 
     text_loss: torch.Tensor
     audio_loss: torch.Tensor
