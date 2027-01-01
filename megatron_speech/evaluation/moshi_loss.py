@@ -247,63 +247,63 @@ def main(argv: list[str] | None = None) -> None:
         parser.add_argument("--device", type=torch.device, default="cuda")
         parser.add_argument("--dtype", choices=["bfloat16", "float32"], default="bfloat16")
 
-        loss = parser.add_argument_group("loss")
-        loss.add_argument(
+        loss_group = parser.add_argument_group("loss")
+        loss_group.add_argument(
             "--padding-weight", type=float, default=0.5, help="weight of PAD in the text loss"
         )
-        loss.add_argument(
+        loss_group.add_argument(
             "--end-of-padding-weight",
             type=float,
             default=0.5,
             help="weight of EPAD in the text loss",
         )
-        loss.add_argument(
+        loss_group.add_argument(
             "--average-padding-separately",
             action="store_true",
             help="add the mean over PAD and the mean over the other text, as J-Moshi does",
         )
-        loss.add_argument(
+        loss_group.add_argument(
             "--first-codebook-weight",
             type=float,
             default=100.0,
             help="weight of the first codebook in the audio loss",
         )
 
-        windows = parser.add_argument_group("windows")
-        windows.add_argument("--max-window-frames", type=int, default=1250)
-        windows.add_argument("--min-window-frames", type=int, default=0)
-        windows.add_argument(
+        window_group = parser.add_argument_group("windows")
+        window_group.add_argument("--max-window-frames", type=int, default=1250)
+        window_group.add_argument("--min-window-frames", type=int, default=0)
+        window_group.add_argument(
             "--split-evenly",
             action="store_true",
             help="split a recording into windows of even lengths, as J-Moshi does",
         )
-        windows.add_argument(
+        window_group.add_argument(
             "--delay-whole-recording",
             action="store_true",
             help="delay a recording and make its text before the split, as J-Moshi does",
         )
 
-        text = parser.add_argument_group("text stream")
-        text.add_argument(
+        text_stream_group = parser.add_argument_group("text stream")
+        text_stream_group.add_argument(
             "--moshi-channel", type=int, choices=[0, 1], default=0, help="channel of Moshi's side"
         )
-        text.add_argument(
+        text_stream_group.add_argument(
             "--join-words",
             action="store_true",
             help="tokenize the words of a speaker as one text, as J-Moshi does",
         )
-        text.add_argument(
+        text_stream_group.add_argument(
             "--space-between-words",
             action="store_true",
             help="with --join-words, put a space between the words, for languages such as English",
         )
-        text.add_argument(
+        text_stream_group.add_argument(
             "--keep-words-without-duration",
             action="store_true",
             help="keep the words that do not end after they start, as J-Moshi does",
         )
         for name in ("keep_and_shift", "divide_by_frame_duration", "fill_first_padding_frame"):
-            text.add_argument(
+            text_stream_group.add_argument(
                 f"--{name.replace('_', '-')}",
                 action="store_true",
                 help="setting of TextStreamBuilder, which J-Moshi's text needs",
