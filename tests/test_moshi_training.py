@@ -22,6 +22,7 @@ from megatron.training.arguments import parse_args, validate_args
 from megatron_speech.data.codec_shar import CODEC_FIELD
 from megatron_speech.data.provider import PackedRowDatasetsProvider
 from megatron_speech.models.moshi import STREAM_ENCODER_ARGUMENT, build_moshi
+from megatron_speech.models.multi_stream import MultiStreamMimoModel
 from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.multi_stream_step import MultiStreamForwardStep
 from megatron_speech.training.recipes import MoshiRecipe, build_megatron_argv
@@ -186,21 +187,20 @@ def train_first_step(
     return FirstStep(training_losses, tmp_path / "iter_0000001")
 
 
-@pytest.fixture(name="direct_losses")
-def calc_first_step_losses(
-    run_config: ConfigDict,
-    first_step: FirstStep,
-    dtype: torch.dtype,
-    tensor_parallel_size: int,
-) -> dict[str, float]:
-    """Compute the losses of the first step with the model of the checkpoint, on one rank.
+@pytest.fixture(name="recipe", scope="module")
+def build_recipe(run_config: ConfigDict) -> MoshiRecipe:
+    """Build the recipe of the run config, which reads its model and data settings."""
+    return MoshiRecipe(run_config)
 
-    The rows of the step are read again with the train loader, whose order the seed fixes, and
-    each goes through the forward step of training. The losses are the means over the rows,
-    as the training logs them. ``tensor_parallel_size`` sets up Megatron's process groups of the
-    one rank of this process.
+
+@pytest.fixture(name="moshi")
+def load_first_step_model(
+    recipe: MoshiRecipe, first_step: FirstStep, dtype: torch.dtype, tensor_parallel_size: int
+) -> MultiStreamMimoModel:
+    """Build the model of the run config on one rank and load the checkpoint of the first step.
+
+    ``tensor_parallel_size`` sets up Megatron's process groups of the one rank of this process.
     """
-    recipe = MoshiRecipe(run_config)
     megatron_args = {
         **recipe.build_megatron_arg_dict(),
         "tensor-model-parallel-size": 1,
@@ -211,8 +211,9 @@ def calc_first_step_losses(
     with patch.object(sys, "argv", [sys.argv[0], *build_megatron_argv(megatron_args)]):
         args = parse_args()
     validate_args(args)
-    model_config = recipe.build_model_config(args)
-    moshi = build_moshi(model_config, ProcessGroupCollection.use_mpu_process_groups()).cuda()
+    moshi = build_moshi(
+        recipe.build_model_config(args), ProcessGroupCollection.use_mpu_process_groups()
+    ).cuda()
     state_dict = dist_checkpointing.load(
         {
             "model": moshi.sharded_state_dict(
@@ -226,13 +227,24 @@ def calc_first_step_losses(
         str(first_step.checkpoint_dir),
     )
     moshi.load_state_dict(state_dict["model"])
+    return moshi
+
+
+@pytest.fixture(name="direct_losses")
+def calc_first_step_losses(recipe: MoshiRecipe, moshi: MultiStreamMimoModel) -> dict[str, float]:
+    """Compute the losses of the first step with the model of the checkpoint, on one rank.
+
+    The rows of the step are read again with the train loader, whose order the seed fixes, and
+    each goes through the forward step of training. The losses are the means over the rows,
+    as the training logs them.
+    """
     provider = PackedRowDatasetsProvider(
         recipe.data_config,
         recipe.moshi_data_config.build_dataset(recipe.stream_config, pad_to_multiple=1),
         num_microbatches_per_evaluation=1,
     )
     forward_step = MultiStreamForwardStep(
-        model_config.transformer,
+        moshi.language_model.config,
         dict.fromkeys(recipe.stream_config.audio_stream_names, STREAM_ENCODER_ARGUMENT),
     )
     row_losses = []
