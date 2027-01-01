@@ -264,3 +264,17 @@ def test_rejects_shape_that_ranks_cannot_split(field: str) -> None:
     )
     with pytest.raises(ValueError, match=field):
         MoshiDepthTransformer(depth_config, llm_config)
+
+
+def test_rejects_process_group_of_another_size(tensor_parallel_size: int) -> None:
+    """Check that a TP group of another size than the LLM's TP size raises ValueError."""
+    llm_config = TransformerConfig(
+        num_layers=1,
+        hidden_size=64,
+        num_attention_heads=tensor_parallel_size + 1,
+        tensor_model_parallel_size=tensor_parallel_size + 1,
+    )
+    with pytest.raises(ValueError, match=r"llm_config\.tensor_model_parallel_size"):
+        MoshiDepthTransformer(
+            DEPTH_CONFIG, llm_config, ProcessGroupCollection.use_mpu_process_groups()
+        )
