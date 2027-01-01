@@ -14,7 +14,7 @@ from megatron_speech.data.aligned_streams import (
     StreamDelayer,
     WindowSplitter,
 )
-from megatron_speech.data.multi_stream import MultiStreamExampleBuilder
+from megatron_speech.data.multi_stream import TEXT_STREAM_NAME, MultiStreamExampleBuilder
 from megatron_speech.evaluation.moshi_loss import MoshiLossCalculator, MoshiLosses
 from tests.numerical_error import WITH_DTYPES
 
@@ -38,7 +38,7 @@ AUDIO_STREAM_NAMES = [
     f"{speaker}_{codebook}" for speaker in ("model", "user") for codebook in range(NUM_CODEBOOKS)
 ]
 STREAM_DELAYS = {
-    "text": StreamDelay(num_delay_frames=0, initial_value=TEXT_CARD, padding_value=PAD),
+    TEXT_STREAM_NAME: StreamDelay(num_delay_frames=0, initial_value=TEXT_CARD, padding_value=PAD),
     **{
         name: StreamDelay(
             num_delay_frames=0 if name.endswith("_0") else 1,
@@ -126,7 +126,7 @@ def build_recording(text_token_ids: list[int], num_frames: int) -> AlignedStream
     """Build random audio and a random text of ``text_token_ids``, before the delay."""
     generator = torch.Generator().manual_seed(num_frames)
     token_indices = torch.randint(len(text_token_ids), (num_frames,), generator=generator)
-    values = {"text": torch.tensor(text_token_ids)[token_indices]}
+    values = {TEXT_STREAM_NAME: torch.tensor(text_token_ids)[token_indices]}
     for name in AUDIO_STREAM_NAMES:
         values[name] = torch.randint(AUDIO_CARD, (num_frames,), generator=generator)
     full_frame_mask = torch.ones(num_frames, dtype=torch.bool)
