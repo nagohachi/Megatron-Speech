@@ -1,4 +1,4 @@
-from moshi.models import loaders
+from moshi.models import LMModel, loaders
 
 from megatron_speech.components.decoders.moshi_depth import (
     MoshiDepthConfig,
@@ -40,6 +40,23 @@ def test_builds_decoder_config_of_small_moshi() -> None:
     assert decoder_config == MoshiDepthDecoderConfig(
         DEPTH_CONFIG, MODEL_STREAM_NAMES, FIRST_CODEBOOK_WEIGHT, TABLE_ROW_MULTIPLE
     )
+
+
+def test_builds_decoder_config_without_feedforward_size() -> None:
+    """Check that a config without ``depformer_dim_feedforward`` gives ``LMModel``'s MLP.
+
+    ``LMModel`` then takes ``hidden_scale`` times ``depformer_dim``.
+    """
+    lm_config = {
+        key: value for key, value in LM_CONFIG.items() if key != "depformer_dim_feedforward"
+    }
+    decoder_config = MoshiConfigReader(lm_config).build_decoder_config(FIRST_CODEBOOK_WEIGHT)
+    num_mlp_input_features = {
+        module.out_features
+        for name, module in LMModel(**lm_config).depformer.named_modules()
+        if name.endswith("gating.0.linear_in")
+    }
+    assert num_mlp_input_features == {decoder_config.depth_config.ffn_dim}
 
 
 def test_builds_embedding_config() -> None:
