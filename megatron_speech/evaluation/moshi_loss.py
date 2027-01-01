@@ -170,12 +170,14 @@ class MoshiLossCalculator:
             weights = torch.full_like(codebook_targets, weight, dtype=torch.float64)
             return sum_targets(audio_logits[0, codebooks][mask], codebook_targets, weights)
 
-        is_padding = targets[0] == self.lm_model.text_padding_token_id
-        is_end_of_padding = targets[0] == self.lm_model.end_of_text_padding_id
+        padding_target_mask = targets[0] == self.lm_model.text_padding_token_id
+        end_of_padding_target_mask = targets[0] == self.lm_model.end_of_text_padding_id
         return MoshiCrossEntropySums(
-            text_padding=sum_text(target_masks[0] & is_padding),
-            text_end_of_padding=sum_text(target_masks[0] & is_end_of_padding),
-            text_words=sum_text(target_masks[0] & ~is_padding & ~is_end_of_padding),
+            text_padding=sum_text(target_masks[0] & padding_target_mask),
+            text_end_of_padding=sum_text(target_masks[0] & end_of_padding_target_mask),
+            text_words=sum_text(
+                target_masks[0] & ~padding_target_mask & ~end_of_padding_target_mask
+            ),
             first_codebook=sum_codebooks(slice(0, 1), self.first_codebook_weight),
             other_codebooks=sum_codebooks(slice(1, None), 1.0),
         )

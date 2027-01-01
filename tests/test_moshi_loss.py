@@ -227,8 +227,8 @@ def calc_losses_as_jmoshi(lm_model: LMModel, windows: list[torch.Tensor]) -> Mos
     text = targets[:, 0]
     text_losses = calc_cross_entropies(text_logits[:, 0, :-1], text)
     text_loss = 0.0
-    if (is_word := (text != PAD) & (text != -1)).any():
-        text_loss += text_losses[is_word].mean().item()
+    if (word_target_mask := (text != PAD) & (text != -1)).any():
+        text_loss += text_losses[word_target_mask].mean().item()
     if (text == PAD).any():
         text_loss += text_losses[text == PAD].mean().item() * PADDING_WEIGHT
     audio = targets[:, 1 : NUM_CODEBOOKS + 1]
