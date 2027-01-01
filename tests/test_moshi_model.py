@@ -105,7 +105,9 @@ EXAMPLE_BUILDER = MultiStreamExampleBuilder(
 # Frames where the second codebook of the user is absent, which Kyutai's code gives the id -1.
 ABSENT_FRAMES = slice(4, 7)
 ABSENT_STREAM_NAME = "user_1"
-DECODER_TABLE_ROW_MULTIPLE = MoshiDepthDecoderConfig.make_vocab_size_divisible_by
+# Rows of the embedding tables are padded to a multiple of 4, not 128, so that the second rank of
+# TP=2 holds rows of codes too, whose gradients are compared.
+TABLE_ROW_MULTIPLE = 4
 # Over 6 seeds, the largest bf16 gradient error is 5.09e-02 (TP=2); Kyutai's LMModel in bf16
 # differs from itself in fp32 by up to 5.03e-02 on the same seeds.
 GRADIENT_TOLERANCES = {**TOLERANCES, torch.bfloat16: 6e-2}
@@ -175,9 +177,14 @@ def build_moshi_config(dtype: torch.dtype, tensor_parallel_size: int) -> MoshiCo
     args.padded_vocab_size = args.vocab_size
     return MoshiConfig(
         llm_config=gpt_config_from_args(args),
-        embedding_config=CodebookEmbeddingConfig(num_codes=AUDIO_CARD),
+        embedding_config=CodebookEmbeddingConfig(
+            num_codes=AUDIO_CARD, make_vocab_size_divisible_by=TABLE_ROW_MULTIPLE
+        ),
         decoder_config=MoshiDepthDecoderConfig(
-            DEPTH_CONFIG, MODEL_STREAM_NAMES, FIRST_CODEBOOK_WEIGHT
+            DEPTH_CONFIG,
+            MODEL_STREAM_NAMES,
+            FIRST_CODEBOOK_WEIGHT,
+            make_vocab_size_divisible_by=TABLE_ROW_MULTIPLE,
         ),
         user_stream_names=USER_STREAM_NAMES,
         num_text_output_tokens=TEXT_CARD,
@@ -261,11 +268,11 @@ def calc_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
     def add_depth_decoder_shards() -> None:
         """Add the shards of the depth decoder's tables, layers and heads of each codebook."""
         shards["audio_decoder.text_embed_tokens.weight"] = take_row_shard(
-            reference_tensors["depformer_text_emb.weight"], DECODER_TABLE_ROW_MULTIPLE
+            reference_tensors["depformer_text_emb.weight"], TABLE_ROW_MULTIPLE
         )
         for index in range(NUM_CODEBOOKS - 1):
             shards[f"audio_decoder.embed_tokens.{index}.weight"] = take_row_shard(
-                reference_tensors[f"depformer_emb.{index}.weight"], DECODER_TABLE_ROW_MULTIPLE
+                reference_tensors[f"depformer_emb.{index}.weight"], TABLE_ROW_MULTIPLE
             )
         for layer in range(DEPTH_CONFIG.num_hidden_layers):
             source = f"depformer.layers.{layer}"
@@ -288,7 +295,7 @@ def calc_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
     for index, name in enumerate(AUDIO_STREAM_NAMES):
         encoder = f"modality_submodules.{name}.encoders.{STREAM_ENCODER_ARGUMENT.encoder_name}"
         shards[f"{encoder}.embedding.weight"] = take_row_shard(
-            reference_tensors[f"emb.{index}.weight"], tensor_parallel_size
+            reference_tensors[f"emb.{index}.weight"], TABLE_ROW_MULTIPLE
         )
     add_temporal_transformer_shards()
     add_depth_decoder_shards()
@@ -469,7 +476,8 @@ def test_gradients_match_moshi(
     logger.info(
         "%s, TP=%d: gradient max relative error %.2e (%s)", dtype, tensor_parallel_size, error, name
     )
-    assert error < GRADIENT_TOLERANCES[dtype], errors
+    # A NaN error, of a shard without a gradient, fails too.
+    assert all(error < GRADIENT_TOLERANCES[dtype] for error in errors.values()), errors
 
 
 @pytest.mark.parametrize(
