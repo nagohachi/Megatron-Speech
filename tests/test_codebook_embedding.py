@@ -1,9 +1,13 @@
 import logging
-import math
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import torch
+from megatron.core import dist_checkpointing, parallel_state
 from megatron.core.process_groups_config import ProcessGroupCollection
+from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from megatron.core.transformer import TransformerConfig
 from moshi.models.lm_utils import ScaledEmbedding
 
@@ -11,14 +15,15 @@ from megatron_speech.components.encoders.codebook_embedding import (
     CodebookEmbedding,
     CodebookEmbeddingConfig,
 )
+from tests.hf_reference import take_rank0_path
 from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
 from tests.tensor_parallel_shard import take_shard
 
 pytestmark = pytest.mark.gpu
 logger = logging.getLogger(__name__)
 
-# An odd number of rows, num_codes + 1, so that the table is padded for two tensor parallel ranks.
-EMBEDDING_CONFIG = CodebookEmbeddingConfig(num_codes=10)
+# 11 rows, num_codes + 1, that are padded to 12, so that each of two ranks holds rows of codes.
+EMBEDDING_CONFIG = CodebookEmbeddingConfig(num_codes=10, make_vocab_size_divisible_by=4)
 HIDDEN_SIZE = 64
 NUM_FRAMES = 40
 
@@ -42,10 +47,10 @@ def build_reference() -> ScaledEmbedding:
     return ScaledEmbedding(EMBEDDING_CONFIG.num_codes + 1, HIDDEN_SIZE, zero_idx=-1).cuda()
 
 
-def pad_rows(weight: torch.Tensor, tensor_parallel_size: int) -> torch.Tensor:
-    """Return ``weight`` with rows of zeros below it, up to a multiple of the TP size."""
-    num_rows = math.ceil(weight.size(0) / tensor_parallel_size) * tensor_parallel_size
-    return torch.cat([weight, weight.new_zeros(num_rows - weight.size(0), weight.size(1))])
+def pad_rows(weight: torch.Tensor) -> torch.Tensor:
+    """Return ``weight`` with rows of zeros below it, as many as the embedding adds."""
+    num_padding_rows = -weight.size(0) % EMBEDDING_CONFIG.make_vocab_size_divisible_by
+    return torch.nn.functional.pad(weight, (0, 0, 0, num_padding_rows))
 
 
 @pytest.fixture(name="embedding")
@@ -60,7 +65,7 @@ def build_embedding(
     )
     weight = dict(embedding.named_parameters())["embedding.weight"]
     with torch.no_grad():
-        weight.copy_(take_shard(pad_rows(reference.weight, tensor_parallel_size), 0))
+        weight.copy_(take_shard(pad_rows(reference.weight), 0))
     return embedding
 
 
@@ -108,7 +113,7 @@ def test_gradients_match_kyutai(
     grad_output = torch.randn_like(expected)
     expected.backward(grad_output)
     output.backward(grad_output.to(dtype))
-    expected_grad = take_shard(pad_rows(reference.weight.grad, tensor_parallel_size), 0)
+    expected_grad = take_shard(pad_rows(reference.weight.grad), 0)
     weight = dict(embedding.named_parameters())["embedding.weight"]
     error = calc_relative_error(weight.grad, expected_grad)
     logger.info("%s, TP=%d: gradient max relative error %.2e", dtype, tensor_parallel_size, error)
@@ -124,13 +129,60 @@ def test_accepts_zero_frames(tensor_parallel_size: int) -> None:
     assert embedding(codes).shape == (0, HIDDEN_SIZE)
 
 
-def test_rejects_codebook_without_codes(tensor_parallel_size: int) -> None:
-    """Check that a codebook of no codes raises ValueError that names ``num_codes``."""
-    with pytest.raises(ValueError, match="num_codes must be at least 1"):
-        CodebookEmbedding(
-            CodebookEmbeddingConfig(num_codes=0),
-            build_llm_config(torch.float32, tensor_parallel_size),
-        )
+@pytest.fixture(name="checkpoint_dir")
+def save_checkpoint(embedding: CodebookEmbedding, tmp_path: Path) -> Path:
+    """Save the embedding with TP over all processes; return the directory that every rank reads."""
+    checkpoint_dir = take_rank0_path(tmp_path)
+    dist_checkpointing.save(embedding.sharded_state_dict(), str(checkpoint_dir))
+    return checkpoint_dir
+
+
+@pytest.fixture(name="groups_without_tensor_parallelism")
+def init_groups_without_tensor_parallelism(
+    checkpoint_dir: Path, tensor_parallel_size: int
+) -> Iterator[None]:
+    """Rebuild Megatron's process groups with TP=1 after the checkpoint is saved."""
+    parallel_state.destroy_model_parallel()
+    parallel_state.initialize_model_parallel(tensor_model_parallel_size=1)
+    model_parallel_cuda_manual_seed(1234)
+    yield
+    parallel_state.destroy_model_parallel()
+    parallel_state.initialize_model_parallel(tensor_model_parallel_size=tensor_parallel_size)
+    model_parallel_cuda_manual_seed(1234)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32], ids=str)
+@pytest.mark.usefixtures("groups_without_tensor_parallelism")
+def test_checkpoint_loads_without_tensor_parallelism(
+    checkpoint_dir: Path, reference: ScaledEmbedding
+) -> None:
+    """Check that a checkpoint saved with TP over all processes gives the table with TP=1.
+
+    The comparison includes the padding rows, whose number must not depend on the TP size.
+    """
+    embedding = CodebookEmbedding(
+        EMBEDDING_CONFIG,
+        build_llm_config(torch.float32, 1),
+        ProcessGroupCollection.use_mpu_process_groups(),
+    )
+    embedding.load_state_dict(
+        dist_checkpointing.load(embedding.sharded_state_dict(), str(checkpoint_dir))
+    )
+    weight = dict(embedding.named_parameters())["embedding.weight"]
+    assert torch.equal(weight, pad_rows(reference.weight))
+
+
+@pytest.mark.parametrize("name", ["num_codes", "make_vocab_size_divisible_by"])
+def test_rejects_number_below_one(name: str) -> None:
+    """Check that a setting below 1 raises ValueError that names it."""
+    with pytest.raises(ValueError, match=f"{name} must be at least 1"):
+        replace(EMBEDDING_CONFIG, **{name: 0})
+
+
+def test_rejects_rows_that_ranks_cannot_split() -> None:
+    """Check that rows that the TP ranks cannot split raise ValueError that names the setting."""
+    with pytest.raises(ValueError, match="make_vocab_size_divisible_by=4 cannot be split over 3"):
+        CodebookEmbedding(EMBEDDING_CONFIG, build_llm_config(torch.float32, 3))
 
 
 def test_rejects_process_group_of_another_size(tensor_parallel_size: int) -> None:
