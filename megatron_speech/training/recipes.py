@@ -434,27 +434,46 @@ class MoshiRecipe(Recipe):
             ``MoshiDataConfig`` or ``SharDataConfig`` rejects a setting of ``data``, or when a
             window of ``data.windows.max_frames`` is longer than ``model.lm_config.context``.
         """
+
+        def check_model_section() -> None:
+            """Raise ValueError for an unknown setting of ``model``, or one of the wrong type."""
+            unknown_keys = sorted(
+                set(model_section) - {"type", "lm_config", *self.LOSS_WEIGHT_DEFAULTS}
+            )
+            if unknown_keys:
+                raise ValueError(f"model of type 'moshi' has no settings {unknown_keys}")
+            if not isinstance(model_section.get("lm_config"), dict):
+                raise ValueError(
+                    "model.lm_config must be a mapping of the LMModel settings of a Kyutai "
+                    f"checkpoint, got {model_section.get('lm_config')!r}"
+                )
+            for key in self.LOSS_WEIGHT_DEFAULTS.keys() & model_section.keys():
+                value = model_section[key]
+                if isinstance(value, bool) or not isinstance(value, int | float):
+                    raise ValueError(f"model.{key} must be a number, got {value!r}")
+
+        def check_window_length() -> None:
+            """Raise ValueError for a window longer than the steps that Moshi attends to."""
+            max_frames = self.moshi_data_config.windows.max_frames
+            num_window_positions = self.moshi_data_config.build_dataset(
+                self.stream_config, pad_to_multiple=1
+            ).windowing.count_window_frames(range(max_frames))
+            context = model_section["lm_config"]["context"]
+            if num_window_positions > context:
+                raise ValueError(
+                    f"a window of data.windows.max_frames={max_frames} has "
+                    f"{num_window_positions} positions, more than the "
+                    f"model.lm_config.context={context} steps that Moshi attends to"
+                )
+
         super().__init__(cfg)
         model_section = cfg["model"]
-        unknown_keys = sorted(
-            set(model_section) - {"type", "lm_config", *self.LOSS_WEIGHT_DEFAULTS}
-        )
-        if unknown_keys:
-            raise ValueError(f"model of type 'moshi' has no settings {unknown_keys}")
-        lm_config = model_section.get("lm_config")
-        if not isinstance(lm_config, dict):
-            raise ValueError(
-                "model.lm_config must be a mapping of the LMModel settings of a Kyutai "
-                f"checkpoint, got {lm_config!r}"
-            )
-        self.config_reader = MoshiConfigReader(lm_config)
+        check_model_section()
+        self.config_reader = MoshiConfigReader(model_section["lm_config"])
         self.loss_weights = {
             key: model_section.get(key, default)
             for key, default in self.LOSS_WEIGHT_DEFAULTS.items()
         }
-        for key, value in self.loss_weights.items():
-            if isinstance(value, bool) or not isinstance(value, int | float):
-                raise ValueError(f"model.{key} must be a number, got {value!r}")
         moshi_data_keys = {data_field.name for data_field in fields(MoshiDataConfig)}
         self.moshi_data_config = MoshiDataConfig.build(
             {key: value for key, value in cfg["data"].items() if key in moshi_data_keys}
@@ -463,15 +482,7 @@ class MoshiRecipe(Recipe):
             {key: value for key, value in cfg["data"].items() if key not in moshi_data_keys}
         )
         self.stream_config = self.config_reader.build_stream_config()
-        num_window_positions = self.moshi_data_config.build_dataset(
-            self.stream_config, pad_to_multiple=1
-        ).windowing.count_window_frames(range(self.moshi_data_config.windows.max_frames))
-        if num_window_positions > lm_config["context"]:
-            raise ValueError(
-                f"a window of data.windows.max_frames={self.moshi_data_config.windows.max_frames} "
-                f"has {num_window_positions} positions, more than the "
-                f"model.lm_config.context={lm_config['context']} steps that Moshi attends to"
-            )
+        check_window_length()
 
     def build_megatron_arg_dict(self) -> ConfigDict:
         """Build the arguments of the temporal transformer, with those of the run config on top."""
