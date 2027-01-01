@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from functools import partial
 
@@ -11,6 +12,11 @@ from megatron.core.extensions.transformer_engine import (
 )
 from megatron.core.fusions.fused_bias_dropout import get_bias_dropout_add
 from megatron.core.process_groups_config import ProcessGroupCollection
+from megatron.core.tensor_parallel import (
+    VocabParallelEmbedding,
+    gather_from_tensor_model_parallel_region,
+    vocab_parallel_cross_entropy,
+)
 from megatron.core.transformer import MegatronModule, ModuleSpec, TransformerConfig
 from megatron.core.transformer.attention import SelfAttention, SelfAttentionSubmodules
 from megatron.core.transformer.enums import AttnMaskType
@@ -20,6 +26,7 @@ from megatron.core.transformer.transformer_layer import TransformerLayer, Transf
 from megatron.core.transformer.utils import ensure_metadata_has_dp_cp_group
 
 from megatron_speech.components.activations import ACTIVATIONS
+from megatron_speech.components.containers import ShardedModuleList
 from megatron_speech.components.per_position_linear import PerPositionLinear
 from megatron_speech.components.transformer_config import build_component_transformer_config
 
@@ -29,7 +36,9 @@ class MoshiDepthConfig:
     """Shape of ``MoshiDepthTransformer``; the defaults are those of the released Moshi models.
 
     The fields have the names of Hugging Face's ``MoshiDepthConfig``. ``ffn_dim`` counts the
-    features of the gate of the MLP and those that the gate multiplies together.
+    features of the gate of the MLP and those that the gate multiplies together. ``input_size``
+    is the hidden size of the temporal transformer, ``vocab_size`` the number of text tokens and
+    ``audio_vocab_size`` the number of codes of a codebook; ``MoshiDepthDecoder`` reads them.
     """
 
     hidden_size: int = 1024
@@ -39,6 +48,9 @@ class MoshiDepthConfig:
     hidden_act: str = "silu"
     rms_norm_eps: float = 1e-8
     num_codebooks: int = 8
+    input_size: int = 4096
+    vocab_size: int = 32000
+    audio_vocab_size: int = 2048
 
     def __post_init__(self) -> None:
         """Raise ValueError for a shape that the layers cannot have."""
@@ -48,6 +60,9 @@ class MoshiDepthConfig:
             "num_attention_heads",
             "ffn_dim",
             "num_codebooks",
+            "input_size",
+            "vocab_size",
+            "audio_vocab_size",
         ):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be at least 1, got {getattr(self, name)}")
@@ -221,3 +236,176 @@ class MoshiDepthTransformer(MegatronModule):
             hidden_states = hidden_states.new_zeros(hidden_states.size(0), 1, hidden_states.size(2))
         output = self.transformer(hidden_states=hidden_states, attention_mask=None)
         return output[:, :num_frames]
+
+
+@dataclass
+class MoshiDepthDecoderConfig:
+    """Settings of ``MoshiDepthDecoder``.
+
+    - ``depth_config``: shape of the depth transformer and of its embeddings and output layers.
+    - ``stream_names``: streams of the codebooks, in the order in which the decoder predicts
+      them, one for each of ``depth_config.num_codebooks``.
+    - ``first_codebook_weight_multiplier``: weight of the loss of the first codebook, Moshi's
+      semantic codebook, relative to the others (100 in Kyutai's moshi-finetune).
+    """
+
+    depth_config: MoshiDepthConfig
+    stream_names: list[str]
+    first_codebook_weight_multiplier: float = 1.0
+
+    def __post_init__(self) -> None:
+        """Raise ValueError for streams that do not match the codebooks, or a negative weight."""
+        num_codebooks = self.depth_config.num_codebooks
+        if len(self.stream_names) != num_codebooks:
+            raise ValueError(
+                f"stream_names has {len(self.stream_names)} streams, but depth_config has "
+                f"num_codebooks={num_codebooks}"
+            )
+        if len(set(self.stream_names)) != num_codebooks:
+            raise ValueError(f"stream_names has a stream twice: {self.stream_names}")
+        if self.first_codebook_weight_multiplier < 0:
+            raise ValueError(
+                "first_codebook_weight_multiplier must not be negative, got "
+                f"{self.first_codebook_weight_multiplier}"
+            )
+
+
+class MoshiDepthDecoder(MegatronModule):
+    """Audio decoder of ``MultiStreamMimoModel`` that predicts Moshi's codebooks one by one.
+
+    It computes the loss of the codebooks as Kyutai's ``LMModel.forward_depformer_training`` and
+    moshi-finetune do. For each frame, the input of codebook k is the LLM's output projected
+    with the weights of k, plus the embedding of the text token that the frame predicts for
+    k = 0, or of the value of codebook k - 1 for k > 0. The depth transformer reads these
+    inputs, and the output layer of each codebook gives its logits. As in Kyutai's training
+    code, where the id -1 gives a zero embedding, the embedding of codebook k - 1 is zero at the
+    frames where it is absent.
+
+    The output layers and the embedding tables are split by rows over the tensor parallel
+    ranks, with the rows of the tables padded to a multiple of the tensor parallel size.
+    """
+
+    def __init__(
+        self,
+        decoder_config: MoshiDepthDecoderConfig,
+        llm_config: TransformerConfig,
+        pg_collection: ProcessGroupCollection | None = None,
+    ) -> None:
+        """Build the layers with the tensor parallelism and precision of ``llm_config``.
+
+        Raises
+        ------
+        ValueError
+            If the tensor parallel ranks cannot split ``audio_vocab_size``, or for the reasons
+            of ``MoshiDepthTransformer``.
+        """
+        depth_config = decoder_config.depth_config
+        tp_size = llm_config.tensor_model_parallel_size
+        if depth_config.audio_vocab_size % tp_size:
+            raise ValueError(
+                f"audio_vocab_size={depth_config.audio_vocab_size} cannot be split over "
+                f"{tp_size} tensor parallel ranks"
+            )
+        depth_transformer = MoshiDepthTransformer(depth_config, llm_config, pg_collection)
+        config = depth_transformer.config
+        super().__init__(config=config)
+        self.stream_names = decoder_config.stream_names
+        self.first_codebook_weight_multiplier = decoder_config.first_codebook_weight_multiplier
+        self.tp_group = pg_collection.tp if pg_collection is not None else None
+        num_codebooks = depth_config.num_codebooks
+        build_linear = partial(
+            PerPositionLinear,
+            TEColumnParallelLinear,
+            num_codebooks,
+            config=config,
+            bias=False,
+            init_method=config.init_method,
+            gather_output=False,
+            skip_bias_add=False,
+            is_expert=False,
+            tp_group=self.tp_group,
+        )
+        # The last row of each table is the embedding of Moshi's initial token.
+        build_table = partial(
+            VocabParallelEmbedding,
+            embedding_dim=depth_config.hidden_size,
+            init_method=config.init_method,
+            config=config,
+            tp_group=self.tp_group,
+        )
+        self.input_projections = build_linear(depth_config.input_size, depth_config.hidden_size)
+        self.text_embed_tokens = build_table(
+            math.ceil((depth_config.vocab_size + 1) / tp_size) * tp_size
+        )
+        # The last codebook is no input, since no codebook comes after it.
+        self.embed_tokens = ShardedModuleList(
+            build_table(math.ceil((depth_config.audio_vocab_size + 1) / tp_size) * tp_size)
+            for _ in range(num_codebooks - 1)
+        )
+        self.depth_transformer = depth_transformer
+        self.lm_heads = build_linear(depth_config.hidden_size, depth_config.audio_vocab_size)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        text_targets: torch.Tensor,
+        audio_targets: dict[str, torch.Tensor],
+        audio_target_masks: dict[str, torch.Tensor],
+        audio_present_masks: dict[str, torch.Tensor],
+    ) -> torch.Tensor:
+        """Calculate the loss of the codebooks at the frames that the LLM's outputs predict.
+
+        Parameters
+        ----------
+        hidden_states
+            LLM's outputs ``[num_frames, input_size]``, one for each frame.
+        text_targets
+            ``[num_frames]`` text token that each frame predicts, from 0 to ``vocab_size``,
+            Moshi's initial token.
+        audio_targets
+            ``[num_frames]`` codes of the frames, from 0 to ``audio_vocab_size``, Moshi's initial
+            token, for each stream of ``stream_names``.
+        audio_target_masks
+            ``[num_frames]`` bool of each stream, True where its code is a target.
+        audio_present_masks
+            ``[num_frames]`` bool of each stream, True where the stream is present, where its
+            code is read as the input of the next codebook.
+
+        Returns
+        -------
+        torch.Tensor
+            Cross entropy of the targets, weighted by ``first_codebook_weight_multiplier`` for
+            the first codebook and by 1 for the others, and divided by the sum of the weights,
+            or 0 without targets.
+        """
+        codes = torch.stack([audio_targets[name] for name in self.stream_names])
+        target_masks = torch.stack([audio_target_masks[name] for name in self.stream_names])
+        present_masks = torch.stack([audio_present_masks[name] for name in self.stream_names])
+        if hidden_states.size(0) == 0:
+            # Transformer Engine fails on an empty batch. A frame that is no target and where
+            # no stream is present adds 0 to the loss and to every gradient.
+            hidden_states = hidden_states.new_zeros(1, hidden_states.size(1))
+            text_targets = text_targets.new_zeros(1)
+            codes = codes.new_zeros(codes.size(0), 1)
+            target_masks = target_masks.new_zeros(target_masks.size(0), 1)
+            present_masks = present_masks.new_zeros(present_masks.size(0), 1)
+        num_codebooks = codes.size(0)
+        projected_states, _ = self.input_projections(hidden_states.expand(num_codebooks, -1, -1))
+        projected_states = gather_from_tensor_model_parallel_region(
+            projected_states, group=self.tp_group
+        )
+        code_embeddings = [
+            torch.where(present_masks[index, :, None], embedding(codes[index]), 0)
+            for index, embedding in enumerate(self.embed_tokens)
+        ]
+        token_embeddings = torch.stack([self.text_embed_tokens(text_targets), *code_embeddings])
+        output_states = self.depth_transformer(projected_states + token_embeddings)
+        logits, _ = self.lm_heads(output_states)
+        losses = vocab_parallel_cross_entropy(
+            logits.float(), torch.where(target_masks, codes, 0), tp_group=self.tp_group
+        )
+        weights = target_masks.float()
+        weights[0] *= self.first_codebook_weight_multiplier
+        weight_sum = weights.sum()
+        # Dividing by 1 where the weights sum to 0 keeps the loss and its gradients at 0.
+        return (losses * weights).sum() / torch.where(weight_sum > 0, weight_sum, 1)
