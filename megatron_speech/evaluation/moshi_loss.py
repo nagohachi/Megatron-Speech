@@ -23,13 +23,11 @@ class WindowSums:
 class CrossEntropySum(WindowSums):
     """Cross entropies of some target tokens, summed.
 
-    - ``cross_entropy``: sum of the cross entropies, without the weights.
     - ``weighted_cross_entropy``: sum of the cross entropies times the weights of the tokens.
     - ``weight``: sum of the weights.
     - ``num_tokens``: number of tokens.
     """
 
-    cross_entropy: float
     weighted_cross_entropy: float
     weight: float
     num_tokens: int
@@ -147,7 +145,6 @@ class MoshiLossCalculator:
                 logits.float(), stream_targets, reduction="none"
             ).double()
             return CrossEntropySum(
-                cross_entropy=cross_entropies.sum().item(),
                 weighted_cross_entropy=(cross_entropies * weights).sum().item(),
                 weight=weights.sum().item(),
                 num_tokens=len(stream_targets),
