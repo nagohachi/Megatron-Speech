@@ -206,7 +206,7 @@ def calc_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
         num_padding_rows = -table.size(0) % row_multiple
         return take_shard(torch.nn.functional.pad(table, (0, 0, 0, num_padding_rows)), 0)
 
-    def list_layer_shards(source: str, target: str, num_heads: int, position: str) -> None:
+    def add_layer_shards(source: str, target: str, num_heads: int, position: str) -> None:
         """Add the shards of one transformer layer; ``position`` is "" or ".<codebook>"."""
         qkv = reference_tensors[f"{source}.self_attn.in_projs{position or '.0'}.weight"]
         qkv = qkv.view(3, num_heads, -1, qkv.size(1))
@@ -256,7 +256,7 @@ def calc_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
         )
     for layer in range(LM_CONFIG["num_layers"]):
         source, target = f"transformer.layers.{layer}", f"language_model.decoder.layers.{layer}"
-        list_layer_shards(source, target, LM_CONFIG["num_heads"], "")
+        add_layer_shards(source, target, LM_CONFIG["num_heads"], "")
         for norm, attribute in {"1": "self_attention.linear_qkv", "2": "mlp.linear_fc1"}.items():
             shards[f"{target}.{attribute}.layer_norm_weight"] = reference_tensors[
                 f"{source}.norm{norm}.alpha"
@@ -269,7 +269,7 @@ def calc_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
                 f"{source}.norm{reference_norm}.alpha"
             ].flatten()
         for index in range(NUM_CODEBOOKS):
-            list_layer_shards(source, target, DEPTH_CONFIG.num_attention_heads, f".{index}")
+            add_layer_shards(source, target, DEPTH_CONFIG.num_attention_heads, f".{index}")
     for index in range(NUM_CODEBOOKS):
         shards[f"audio_decoder.input_projections.{index}.weight"] = take_shard(
             reference_tensors[f"depformer_in.{index}.weight"], 0
