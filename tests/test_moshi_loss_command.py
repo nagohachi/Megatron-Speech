@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,10 @@ from megatron_speech.data.transcript_tokenizers import JoinedWordTokenizer, Sepa
 from megatron_speech.evaluation.moshi_loss import MoshiLossCalculator, main
 from megatron_speech.training.config import ConfigDict
 
+logger = logging.getLogger(__name__)
+
+# The largest measured error is 0: the command and the test do the same operations on the CPU.
+MAX_RELATIVE_ERROR = 1e-6
 PAD = 3
 EPAD = 0
 NUM_CODEBOOKS = 2
@@ -242,8 +247,11 @@ def test_measures_losses_with_settings(
         for cut in dataset.split_into_examples(cuts)
     ]
     losses = calculator.calc_losses(sum(other_sums, start=first_sums))
-    assert summary["text_loss"] == pytest.approx(losses.text_loss, rel=1e-6)
-    assert summary["audio_loss"] == pytest.approx(losses.audio_loss, rel=1e-6)
+    text_error = abs(summary["text_loss"] / losses.text_loss - 1)
+    audio_error = abs(summary["audio_loss"] / losses.audio_loss - 1)
+    logger.info("text loss error %.1e, audio loss error %.1e", text_error, audio_error)
+    assert text_error <= MAX_RELATIVE_ERROR
+    assert audio_error <= MAX_RELATIVE_ERROR
 
 
 def test_writes_sums_of_each_window(checkpoint_dir: Path, shar_dir: Path, tmp_path: Path) -> None:
