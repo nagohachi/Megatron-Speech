@@ -110,6 +110,18 @@ def build_lm_model(dtype: torch.dtype) -> LMModel:
     return lm_model.to(dtype).eval()
 
 
+@pytest.fixture(name="calculator")
+def build_calculator(lm_model: LMModel, average_padding_separately: bool) -> MoshiLossCalculator:
+    """Build the calculator with the settings of Kyutai, or of J-Moshi if the PAD is separate."""
+    return MoshiLossCalculator(
+        lm_model,
+        JMOSHI_EXAMPLE_BUILDER if average_padding_separately else KYUTAI_EXAMPLE_BUILDER,
+        AUDIO_STREAM_NAMES,
+        FIRST_CODEBOOK_WEIGHT,
+        average_padding_separately,
+    )
+
+
 def build_recording(text_token_ids: list[int], num_frames: int) -> AlignedStreams:
     """Build random audio and a random text of ``text_token_ids``, before the delay."""
     generator = torch.Generator().manual_seed(num_frames)
@@ -161,6 +173,20 @@ def calc_mean_as_kyutai(
     )
     # LMModel.forward gives NaN logits where there is no target.
     return (losses.where(weights > 0, 0) * weights).sum().item() / weights.sum().item()
+
+
+def split_windows_as_kyutai(recording_codes: torch.Tensor) -> torch.Tensor:
+    """Split a recording into a batch of windows as Kyutai's moshi-finetune, before the delay.
+
+    Kyutai pads the last window before the delay, so that the last frame of its delayed codebooks
+    stays a target. ``StreamDelayer`` keeps the length of the window and drops this frame, as it
+    does in the other windows; it is left out here.
+    """
+    windows = [window.clone() for window in recording_codes.split(MAX_WINDOW_FRAMES, dim=1)]
+    for index, stream_delay in enumerate(STREAM_DELAYS.values()):
+        if stream_delay.num_delay_frames == 1:
+            windows[-1][index, -1] = -1
+    return pad_and_stack(windows)
 
 
 def calc_losses_as_kyutai(lm_model: LMModel, codes: torch.Tensor) -> MoshiLosses:
@@ -249,64 +275,49 @@ def check_losses(losses: MoshiLosses, expected_losses: MoshiLosses, dtype: torch
     assert audio_error <= MAX_RELATIVE_ERRORS[dtype]
 
 
+@pytest.mark.parametrize("average_padding_separately", [False])
 @WITH_DTYPES
 @WITH_TEXTS
 # One window, and three windows of which the last is shorter.
 @pytest.mark.parametrize("num_frames", [12, 29])
 def test_losses_match_kyutai(
-    lm_model: LMModel, text_token_ids: list[int], num_frames: int, dtype: torch.dtype
+    calculator: MoshiLossCalculator,
+    text_token_ids: list[int],
+    num_frames: int,
+    dtype: torch.dtype,
 ) -> None:
-    """Check that the losses are those of moshi-finetune for the windows in one batch.
-
-    Kyutai pads the last window before the delay, so that the last frame of its delayed codebooks
-    stays a target. ``StreamDelayer`` keeps the length of the window and drops this frame, as it
-    does in the other windows; it is left out of the reference here.
-    """
+    """Check that the losses are those of moshi-finetune for the windows in one batch."""
     recording = build_recording(text_token_ids, num_frames)
-    calculator = MoshiLossCalculator(
-        lm_model,
-        KYUTAI_EXAMPLE_BUILDER,
-        AUDIO_STREAM_NAMES,
-        FIRST_CODEBOOK_WEIGHT,
-        average_padding_separately=False,
-    )
-    windows = [window.clone() for window in stack_codes(recording).split(MAX_WINDOW_FRAMES, dim=1)]
-    for index, stream_delay in enumerate(STREAM_DELAYS.values()):
-        if stream_delay.num_delay_frames == 1:
-            windows[-1][index, -1] = -1
     check_losses(
         calc_losses_of_windows(calculator, recording, KYUTAI_WINDOWING),
-        calc_losses_as_kyutai(lm_model, pad_and_stack(windows)),
+        calc_losses_as_kyutai(calculator.lm_model, split_windows_as_kyutai(stack_codes(recording))),
         dtype,
     )
 
 
+@pytest.mark.parametrize("average_padding_separately", [True])
 @WITH_DTYPES
 @WITH_TEXTS
 # One window and three windows, after the two frames that the delay and the initial frame add.
 @pytest.mark.parametrize("num_frames", [10, 29])
 def test_losses_match_jmoshi(
-    lm_model: LMModel, text_token_ids: list[int], num_frames: int, dtype: torch.dtype
+    calculator: MoshiLossCalculator,
+    text_token_ids: list[int],
+    num_frames: int,
+    dtype: torch.dtype,
 ) -> None:
     """Check that the losses are those of J-Moshi's code for the windows in one batch."""
     recording = build_recording(text_token_ids, num_frames)
-    calculator = MoshiLossCalculator(
-        lm_model,
-        JMOSHI_EXAMPLE_BUILDER,
-        AUDIO_STREAM_NAMES,
-        FIRST_CODEBOOK_WEIGHT,
-        average_padding_separately=True,
-    )
     check_losses(
         calc_losses_of_windows(calculator, recording, JMOSHI_WINDOWING),
-        calc_losses_as_jmoshi(lm_model, split_windows_as_jmoshi(stack_codes(recording))),
+        calc_losses_as_jmoshi(calculator.lm_model, split_windows_as_jmoshi(stack_codes(recording))),
         dtype,
     )
 
 
 @pytest.mark.parametrize("dtype", [torch.float32], ids=str)
 @pytest.mark.parametrize("average_padding_separately", [False, True])
-def test_loss_without_targets_is_zero(lm_model: LMModel, average_padding_separately: bool) -> None:
+def test_loss_without_targets_is_zero(calculator: MoshiLossCalculator) -> None:
     """Check that a window whose streams are only inputs, such as a prompt, has losses of 0."""
     recording = build_recording([PAD, 5], MAX_WINDOW_FRAMES)
     no_frames = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
@@ -316,29 +327,16 @@ def test_loss_without_targets_is_zero(lm_model: LMModel, average_padding_separat
             for name, stream in recording.streams.items()
         }
     )
-    calculator = MoshiLossCalculator(
-        lm_model,
-        KYUTAI_EXAMPLE_BUILDER,
-        AUDIO_STREAM_NAMES,
-        FIRST_CODEBOOK_WEIGHT,
-        average_padding_separately,
-    )
     losses = calc_losses_of_windows(calculator, prompt, KYUTAI_WINDOWING)
     assert losses == MoshiLosses(text_loss=0.0, audio_loss=0.0)
 
 
+@pytest.mark.parametrize("average_padding_separately", [False])
 @pytest.mark.parametrize("dtype", [torch.float32], ids=str)
-def test_absent_stream_is_no_input(lm_model: LMModel) -> None:
+def test_absent_stream_is_no_input(calculator: MoshiLossCalculator) -> None:
     """Check that the values of the user's audio do not change the losses where it is absent."""
     recording = build_recording([PAD, 5], MAX_WINDOW_FRAMES)
     no_frames = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
-    calculator = MoshiLossCalculator(
-        lm_model,
-        KYUTAI_EXAMPLE_BUILDER,
-        AUDIO_STREAM_NAMES,
-        FIRST_CODEBOOK_WEIGHT,
-        average_padding_separately=False,
-    )
     losses_of_values = []
     for value in (1, 2):
         absent_stream = FrameStream(torch.full((MAX_WINDOW_FRAMES,), value), no_frames, no_frames)
