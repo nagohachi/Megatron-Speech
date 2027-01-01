@@ -189,8 +189,8 @@ def split_windows_as_kyutai(recording_codes: torch.Tensor) -> torch.Tensor:
     return pad_and_stack(windows)
 
 
-def calc_losses_as_kyutai(lm_model: LMModel, codes: torch.Tensor) -> MoshiLosses:
-    """Calculate the losses of a batch of windows as Kyutai's ``evaluate``.
+def run_kyutai_training_code(lm_model: LMModel, codes: torch.Tensor) -> MoshiLosses:
+    """Run ``lm_model`` on a batch of windows and return the losses of Kyutai's ``evaluate``.
 
     ``codes`` is ``[window, stream, frame]`` before the delay, and -1 pads the shorter windows.
     """
@@ -225,8 +225,8 @@ def split_windows_as_jmoshi(recording_codes: torch.Tensor) -> list[torch.Tensor]
     ]
 
 
-def calc_losses_as_jmoshi(lm_model: LMModel, windows: list[torch.Tensor]) -> MoshiLosses:
-    """Calculate the losses of a recording's windows as J-Moshi's ``forward``.
+def run_jmoshi_training_code(lm_model: LMModel, windows: list[torch.Tensor]) -> MoshiLosses:
+    """Run ``lm_model`` on a recording's windows and return the losses of J-Moshi's ``forward``.
 
     J-Moshi also takes a loss at the PAD that the delay adds to the end of the text, which
     ``StreamDelayer`` does not make a target; it is left out here.
@@ -290,7 +290,9 @@ def test_losses_match_kyutai(
     recording = build_recording(text_token_ids, num_frames)
     check_losses(
         calc_losses_of_windows(calculator, recording, KYUTAI_WINDOWING),
-        calc_losses_as_kyutai(calculator.lm_model, split_windows_as_kyutai(stack_codes(recording))),
+        run_kyutai_training_code(
+            calculator.lm_model, split_windows_as_kyutai(stack_codes(recording))
+        ),
         dtype,
     )
 
@@ -310,7 +312,9 @@ def test_losses_match_jmoshi(
     recording = build_recording(text_token_ids, num_frames)
     check_losses(
         calc_losses_of_windows(calculator, recording, JMOSHI_WINDOWING),
-        calc_losses_as_jmoshi(calculator.lm_model, split_windows_as_jmoshi(stack_codes(recording))),
+        run_jmoshi_training_code(
+            calculator.lm_model, split_windows_as_jmoshi(stack_codes(recording))
+        ),
         dtype,
     )
 
