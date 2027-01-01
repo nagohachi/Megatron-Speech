@@ -87,7 +87,7 @@ megatron:
 
 ## Moshi（`model.type: moshi`）
 
-Kyutai の [Moshi](https://github.com/kyutai-labs/moshi)（text と 2 人の話者の音声の codebook を、フレームごとに 1 step ずつ読んで予測するモデル）を学習する recipe である。重みは、Kyutai の checkpoint の値か乱数から始める。データは、[codec の出力への変換](data.md#codec-の出力への変換)で作った、2 channel の対話の Shar である。例は `configs/moshi/small_random.yaml` にある。
+Kyutai の [Moshi](https://github.com/kyutai-labs/moshi)（text と 2 人の話者の音声の codebook を、フレームごとに 1 step ずつ読んで予測するモデル）を学習する recipe である。重みは、Kyutai の checkpoint の値か乱数から始める。データは、[codec の出力への変換](data.md#codec-の出力への変換)で作った、2 channel の対話の Shar である。例は `configs/moshi/small_random.yaml`（乱数の重みから学習する設定）と `configs/moshi/small_from_kyutai.yaml`（Kyutai の checkpoint から、Kyutai の moshi-finetune と同じ optimizer と学習率で学習する設定）にある。
 
 ```yaml
 model:
