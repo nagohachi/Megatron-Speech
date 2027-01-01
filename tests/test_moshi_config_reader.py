@@ -1,0 +1,62 @@
+from moshi.models import loaders
+
+from megatron_speech.components.decoders.moshi_depth import (
+    MoshiDepthConfig,
+    MoshiDepthDecoderConfig,
+)
+from megatron_speech.components.encoders.codebook_embedding import CodebookEmbeddingConfig
+from megatron_speech.conversion.moshi import MoshiConfigReader
+from megatron_speech.data.moshi import MoshiStreamConfig
+from tests.small_moshi import (
+    AUDIO_CARD,
+    DEPTH_CONFIG,
+    EPAD,
+    FIRST_CODEBOOK_WEIGHT,
+    LM_CONFIG,
+    MODEL_STREAM_NAMES,
+    PAD,
+    STREAM_DELAYS,
+    TABLE_ROW_MULTIPLE,
+    TEXT_CARD,
+)
+
+# The LMModel arguments of moshiko and J-Moshi, which moshi uses for checkpoints without a config.
+MOSHIKO_LM_CONFIG = loaders._lm_kwargs
+
+
+def test_builds_decoder_config_of_moshiko() -> None:
+    """Check that moshiko's settings give the depth transformer of the released models."""
+    decoder_config = MoshiConfigReader(MOSHIKO_LM_CONFIG).build_decoder_config(100.0)
+    assert decoder_config == MoshiDepthDecoderConfig(
+        MoshiDepthConfig(), [f"moshi_{index}" for index in range(8)], 100.0
+    )
+
+
+def test_builds_decoder_config_of_small_moshi() -> None:
+    """Check that the settings of the small Moshi of the tests give its depth decoder."""
+    decoder_config = MoshiConfigReader(LM_CONFIG).build_decoder_config(
+        FIRST_CODEBOOK_WEIGHT, TABLE_ROW_MULTIPLE
+    )
+    assert decoder_config == MoshiDepthDecoderConfig(
+        DEPTH_CONFIG, MODEL_STREAM_NAMES, FIRST_CODEBOOK_WEIGHT, TABLE_ROW_MULTIPLE
+    )
+
+
+def test_builds_embedding_config() -> None:
+    """Check that the codebook tables have the ``card`` codes and the given row multiple."""
+    embedding_config = MoshiConfigReader(LM_CONFIG).build_embedding_config(TABLE_ROW_MULTIPLE)
+    assert embedding_config == CodebookEmbeddingConfig(AUDIO_CARD, TABLE_ROW_MULTIPLE)
+
+
+def test_builds_stream_config() -> None:
+    """Check that the streams have the sizes, the delays and the PAD and EPAD of the config."""
+    stream_config = MoshiConfigReader(LM_CONFIG).build_stream_config()
+    assert stream_config == MoshiStreamConfig(
+        n_q=LM_CONFIG["n_q"],
+        dep_q=LM_CONFIG["dep_q"],
+        card=AUDIO_CARD,
+        text_card=TEXT_CARD,
+        delays=[stream_delay.num_delay_frames for stream_delay in STREAM_DELAYS.values()],
+        existing_text_padding_id=PAD,
+        existing_text_end_padding_id=EPAD,
+    )

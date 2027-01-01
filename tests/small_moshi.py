@@ -7,11 +7,7 @@ from megatron.training.argument_utils import gpt_config_from_args
 from megatron.training.arguments import parse_args, validate_args
 from moshi.models import LMModel
 
-from megatron_speech.components.decoders.moshi_depth import (
-    MoshiDepthConfig,
-    MoshiDepthDecoderConfig,
-)
-from megatron_speech.components.encoders.codebook_embedding import CodebookEmbeddingConfig
+from megatron_speech.components.decoders.moshi_depth import MoshiDepthConfig
 from megatron_speech.conversion.moshi import MoshiConfigReader
 from megatron_speech.data.aligned_streams import (
     AlignedStreams,
@@ -143,7 +139,7 @@ def build_reference_lm_model() -> LMModel:
 
 
 def build_moshi_config(dtype: torch.dtype, tensor_parallel_size: int) -> MoshiConfig:
-    """Build the config of the Moshi under test, its LLM from ``MoshiConfigReader``'s arguments."""
+    """Build the config of the Moshi under test with ``MoshiConfigReader``."""
     megatron_args = {
         **MoshiConfigReader(LM_CONFIG).build_megatron_args(),
         "tensor-model-parallel-size": tensor_parallel_size,
@@ -160,21 +156,12 @@ def build_moshi_config(dtype: torch.dtype, tensor_parallel_size: int) -> MoshiCo
     validate_args(args)
     # Without padding, the embeddings take Kyutai's text embeddings one to one.
     args.padded_vocab_size = args.vocab_size
-    return MoshiConfig(
-        llm_config=gpt_config_from_args(args),
-        embedding_config=CodebookEmbeddingConfig(
-            num_codes=AUDIO_CARD, make_vocab_size_divisible_by=TABLE_ROW_MULTIPLE
-        ),
-        decoder_config=MoshiDepthDecoderConfig(
-            DEPTH_CONFIG,
-            MODEL_STREAM_NAMES,
-            FIRST_CODEBOOK_WEIGHT,
-            make_vocab_size_divisible_by=TABLE_ROW_MULTIPLE,
-        ),
-        user_stream_names=USER_STREAM_NAMES,
-        num_text_output_tokens=TEXT_CARD,
-        text_loss_weight=TEXT_LOSS_WEIGHT,
-        audio_loss_weight=AUDIO_LOSS_WEIGHT,
+    return MoshiConfigReader(LM_CONFIG).build_moshi_config(
+        gpt_config_from_args(args),
+        FIRST_CODEBOOK_WEIGHT,
+        TEXT_LOSS_WEIGHT,
+        AUDIO_LOSS_WEIGHT,
+        make_vocab_size_divisible_by=TABLE_ROW_MULTIPLE,
     )
 
 

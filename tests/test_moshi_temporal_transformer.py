@@ -34,11 +34,17 @@ LM_CONFIG: ConfigDict = {
     "gating": "silu",
     "norm": "rms_norm_f32",
     "positional_embedding": "rope",
-    # Settings of the audio and the depth transformer, which the reader checks too.
+    # Settings of the audio and the depth transformer, which the reader checks too, as moshiko's.
     "n_q": 16,
     "dep_q": 8,
     "card": 2048,
+    "depformer_dim": 1024,
     "depformer_num_heads": 16,
+    "depformer_num_layers": 6,
+    "depformer_multi_linear": True,
+    "depformer_weights_per_step": True,
+    "depformer_pos_emb": "none",
+    "delays": [0, 0, *[1] * 7, 0, *[1] * 7],
 }
 HEAD_DIM = LM_CONFIG["dim"] // LM_CONFIG["num_heads"]
 # The sequence fills Kyutai's context, the longest one that Megatron's arguments allow.
@@ -275,10 +281,27 @@ def test_ffn_size_matches_moshi(hidden_scale: float) -> None:
         ("card", "2048"),
         ("dep_q", 0),
         ("dep_q", 17),
+        ("depformer_multi_linear", False),
+        ("depformer_weights_per_step", False),
+        ("depformer_pos_emb", "sin"),
+        ("depformer_gating", "gelu"),
+        ("depformer_causal", False),
+        ("depformer_layer_scale", 0.01),
+        ("depformer_kv_repeat", 2),
+        ("depformer_weights_per_step_schedule", [0, 0, 1, 1, 2, 2, 3, 3]),
+        ("depformer_low_rank_embeddings", 8),
+        ("depformer_norm", "rms_norm"),
+        ("depformer_dim", "1024"),
+        ("depformer_dim_feedforward", [4224]),
+        ("delays", [0] * 16),
+        ("delays", [True, *[0] * 16]),
     ],
 )
-def test_rejects_setting_that_megatron_does_not_give(key: str, value: ConfigValue) -> None:
-    """Check that a setting of Kyutai's that the GPT cannot take raises ValueError naming it."""
+def test_rejects_setting_that_moshi_cannot_take(key: str, value: ConfigValue) -> None:
+    """Check that a setting of Kyutai's that ``build_moshi``'s model cannot take raises ValueError.
+
+    The message names the setting.
+    """
     with pytest.raises(ValueError, match=f"^{key} must be"):
         MoshiConfigReader({**LM_CONFIG, key: value})
 
@@ -296,11 +319,21 @@ def test_rejects_setting_that_megatron_does_not_give(key: str, value: ConfigValu
         "n_q",
         "dep_q",
         "card",
+        "depformer_dim",
         "depformer_num_heads",
+        "depformer_num_layers",
+        "depformer_multi_linear",
+        "depformer_weights_per_step",
+        "depformer_pos_emb",
+        "delays",
     ],
 )
-def test_rejects_config_without_size(key: str) -> None:
-    """Check that a config without one of the sizes raises ValueError naming it."""
+def test_rejects_config_without_setting(key: str) -> None:
+    """Check that a config without a setting whose default Moshi cannot take raises ValueError.
+
+    The settings are the sizes, the delays and the depformer settings whose LMModel defaults
+    differ from Moshi's. The message names the setting.
+    """
     lm_config = {name: value for name, value in LM_CONFIG.items() if name != key}
     with pytest.raises(ValueError, match=f"^{key} must be"):
         MoshiConfigReader(lm_config)
