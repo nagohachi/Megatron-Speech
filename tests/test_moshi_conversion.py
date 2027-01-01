@@ -117,35 +117,48 @@ def test_loaded_model_gives_moshi_losses(
     assert all(error < TOLERANCES[dtype] for error in errors.values()), errors
 
 
-@pytest.mark.gpu
-@WITH_DTYPES
-def test_saved_checkpoint_restores_kyutai_weights(
-    moshi: MultiStreamMimoModel, kyutai_dir: Path, tmp_path: Path, dtype: torch.dtype
-) -> None:
-    """Check that the saved checkpoint has every weight of the Kyutai checkpoint, in its layout.
-
-    The model's weights pass through its dtype, so in bf16 they equal the original ones rounded;
-    the codec's weight is copied as it is.
-    """
+@pytest.fixture(name="saved_weights")
+def save_and_read_checkpoint(
+    moshi: MultiStreamMimoModel, kyutai_dir: Path, tmp_path: Path
+) -> dict[str, dict[str, torch.Tensor]]:
+    """Save the loaded model as a Kyutai checkpoint and read back the weights of each file."""
     # Rank 0 writes the files, into its own tmp_path.
     saved_dir = take_rank0_path(tmp_path) / "saved"
     BRIDGE.save_safetensors_checkpoint(
         [moshi], KyutaiCheckpoint(kyutai_dir, NUM_CODEBOOKS), saved_dir
     )
-    original = {
-        **load_file(kyutai_dir / "model.safetensors"),
-        **load_file(kyutai_dir / "codec.safetensors"),
+    return {path.name: load_file(path) for path in saved_dir.glob("*.safetensors")}
+
+
+@pytest.mark.gpu
+@WITH_DTYPES
+def test_saved_checkpoint_has_kyutai_files(
+    saved_weights: dict[str, dict[str, torch.Tensor]], kyutai_dir: Path
+) -> None:
+    """Check that each file of the saved checkpoint has the weight names of the original file."""
+    original_names = {
+        path.name: sorted(load_file(path)) for path in kyutai_dir.glob("*.safetensors")
     }
-    saved = {}
-    for path in saved_dir.glob("*.safetensors"):
-        saved.update(load_file(path))
-    assert saved.keys() == original.keys()
-    mismatched_names = [
-        name
-        for name, weight in original.items()
-        if saved[name].shape != weight.shape
-        or not torch.equal(saved[name], weight if name == CODEC_WEIGHT_NAME else weight.to(dtype))
-    ]
+    assert {name: sorted(weights) for name, weights in saved_weights.items()} == original_names
+
+
+@pytest.mark.gpu
+@WITH_DTYPES
+def test_saved_checkpoint_restores_kyutai_weights(
+    saved_weights: dict[str, dict[str, torch.Tensor]], kyutai_dir: Path, dtype: torch.dtype
+) -> None:
+    """Check that every weight of the saved checkpoint is that of the Kyutai checkpoint.
+
+    The model's weights pass through its dtype, so in bf16 they equal the original ones rounded;
+    the codec's weight is copied as it is.
+    """
+    saved = {name: weight for weights in saved_weights.values() for name, weight in weights.items()}
+    mismatched_names = []
+    for path in kyutai_dir.glob("*.safetensors"):
+        for name, weight in load_file(path).items():
+            expected = weight if name == CODEC_WEIGHT_NAME else weight.to(dtype)
+            if name not in saved or not torch.equal(saved[name], expected):
+                mismatched_names.append(name)
     assert not mismatched_names
 
 
