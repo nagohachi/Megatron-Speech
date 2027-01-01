@@ -168,7 +168,19 @@ def pad_and_stack(windows: list[torch.Tensor]) -> torch.Tensor:
 def calc_mean_as_kyutai(
     logits: torch.Tensor, targets: torch.Tensor, mask: torch.Tensor, weights: torch.Tensor
 ) -> float:
-    """Average the cross entropy as Kyutai's ``compute_loss_with_mask`` with its ``weights``."""
+    """Average the cross entropy as Kyutai's ``compute_loss_with_mask``.
+
+    Parameters
+    ----------
+    logits
+        ``[window, stream, frame, token]`` logits, aligned with ``targets``.
+    targets
+        ``[window, stream, frame]`` token ids.
+    mask
+        ``[window, stream, frame]`` bool, False where there is no target.
+    weights
+        ``[window, stream, frame]`` weights of the targets, read only where ``mask`` is True.
+    """
     weights = (weights * mask).flatten()
     targets = targets.where(mask, 0).flatten()
     losses = torch.nn.functional.cross_entropy(
@@ -195,7 +207,13 @@ def split_windows_as_kyutai(recording_codes: torch.Tensor) -> torch.Tensor:
 def run_kyutai_training_code(lm_model: LMModel, codes: torch.Tensor) -> MoshiLosses:
     """Run ``lm_model`` on a batch of windows and return the losses of Kyutai's ``evaluate``.
 
-    ``codes`` is ``[window, stream, frame]`` before the delay, and -1 pads the shorter windows.
+    Parameters
+    ----------
+    lm_model
+        The model.
+    codes
+        ``[window, stream, frame]`` tokens before the delay, with -1 after the end of a window
+        that is shorter than the others.
     """
     with torch.no_grad():
         output = lm_model(codes)
@@ -233,6 +251,14 @@ def run_jmoshi_training_code(lm_model: LMModel, windows: list[torch.Tensor]) -> 
 
     J-Moshi also takes a loss at the PAD that the delay adds to the end of the text, which
     ``StreamDelayer`` does not make a target; it is left out here.
+
+    Parameters
+    ----------
+    lm_model
+        The model.
+    windows
+        ``[stream, frame]`` tokens of each window of the recording, as
+        ``split_windows_as_jmoshi`` returns them.
     """
     labels = [window.clone() for window in windows]
     for label in labels:
