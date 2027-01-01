@@ -82,12 +82,12 @@ def test_builds_decoder_config_without_feedforward_size() -> None:
         key: value for key, value in LM_CONFIG.items() if key != "depformer_dim_feedforward"
     }
     decoder_config = MoshiConfigReader(lm_config).build_decoder_config(FIRST_CODEBOOK_WEIGHT)
-    num_mlp_input_features = {
+    ffn_dims_of_layers = {
         module.out_features
         for name, module in LMModel(**lm_config).depformer.named_modules()
         if name.endswith("gating.0.linear_in")
     }
-    assert num_mlp_input_features == {decoder_config.depth_config.ffn_dim}
+    assert ffn_dims_of_layers == {decoder_config.depth_config.ffn_dim}
 
 
 def test_builds_embedding_config() -> None:
