@@ -11,12 +11,18 @@ from moshi.models import LMModel
 from safetensors.torch import load_file, save_file
 
 from megatron_speech.conversion.bridge import MappingBridge
-from megatron_speech.conversion.moshi import KyutaiCheckpoint, KyutaiStateSource, MoshiConfigReader
+from megatron_speech.conversion.moshi import (
+    KyutaiCheckpoint,
+    KyutaiStateSource,
+    KyutaiTableMapping,
+    MoshiConfigReader,
+)
 from megatron_speech.models.moshi import build_moshi
 from megatron_speech.models.multi_stream import MultiStreamMimoModel
 from tests.hf_reference import take_rank0_path
 from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
 from tests.small_moshi import (
+    AUDIO_CARD,
     AUDIO_STREAM_NAMES,
     LM_CONFIG,
     NUM_CODEBOOKS,
@@ -165,3 +171,10 @@ def test_rejects_weights_at_other_positions(
     ]
     with pytest.raises(ValueError, match=message):
         source.save_generator(split_weights, tmp_path / "saved")
+
+
+def test_rejects_table_of_another_row_count() -> None:
+    """Check that a table without the rows of the config raises ValueError naming the weight."""
+    mapping = KyutaiTableMapping("embedding.weight", "emb.0.weight", num_rows=AUDIO_CARD + 1)
+    with pytest.raises(ValueError, match=r"emb\.0\.weight has 16 rows, not the 17"):
+        mapping.hf_to_megatron(torch.zeros(AUDIO_CARD, 2), torch.nn.Module())
