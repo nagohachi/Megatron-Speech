@@ -31,7 +31,8 @@ JMOSHI_SECTION: ConfigDict = {
         "split_evenly": True,
         "delay_whole_recording": True,
     },
-    "end_of_padding_weight": 1.0,
+    # An int, which a float setting takes.
+    "end_of_padding_weight": 1,
 }
 JMOSHI_DATA_CONFIG = MoshiDataConfig(
     Path("tokenizer.model"),
@@ -71,6 +72,12 @@ def test_builds_config_from_section(section: ConfigDict, data_config: MoshiDataC
         ({"text_tokenizer": None}, r"data\.text_tokenizer must be the path"),
         ({"channel": 1}, r"data has no settings \['channel'\]"),
         ({"moshi_channel": 2}, "moshi_channel must be 0 or 1, got 2"),
+        ({"moshi_channel": "1"}, r"data\.moshi_channel must be an int, got '1'"),
+        ({"padding_weight": "0.5"}, r"data\.padding_weight must be a number, got '0\.5'"),
+        (
+            {"windows": {"max_frames": "1250"}},
+            r"data\.windows\.max_frames must be an int, got '1250'",
+        ),
         ({"windows": 1250}, r"data\.windows must be a mapping"),
         ({"windows": {"frames": 1}}, r"data\.windows has no settings \['frames'\]"),
         (
