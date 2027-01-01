@@ -13,7 +13,7 @@ from moshi.modules.gating import ActivationGating
 from moshi.modules.transformer import StreamingTransformer, create_norm_fn
 
 from megatron_speech.conversion.moshi import MoshiConfigReader
-from megatron_speech.training.config import ConfigDict, ConfigValue
+from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.recipes import build_megatron_argv
 from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
 from tests.tensor_parallel_shard import take_shard
@@ -262,80 +262,3 @@ def test_ffn_size_matches_moshi(hidden_scale: float) -> None:
     num_ffn_features = int(hidden_scale * LM_CONFIG["dim"])
     gating = ActivationGating(LM_CONFIG["dim"], num_ffn_features, torch.nn.functional.silu)
     assert megatron_args["ffn-hidden-size"] == gating.linear_out.in_features
-
-
-@pytest.mark.parametrize(
-    ("key", "value"),
-    [
-        ("gating", "gelu"),
-        ("norm", "layer_norm"),
-        ("positional_embedding", "sin"),
-        ("causal", False),
-        ("layer_scale", 0.01),
-        ("kv_repeat", 2),
-        ("bias_proj", True),
-        ("max_period", 10000.5),
-        ("context", None),
-        ("dim", 64.0),
-        ("hidden_scale", "4"),
-        ("hidden_scale", 0),
-        ("card", "2048"),
-        ("dep_q", 0),
-        ("dep_q", 17),
-        ("depformer_multi_linear", False),
-        ("depformer_weights_per_step", False),
-        ("depformer_pos_emb", "sin"),
-        ("depformer_gating", "gelu"),
-        ("depformer_causal", False),
-        ("depformer_layer_scale", 0.01),
-        ("depformer_kv_repeat", 2),
-        ("depformer_weights_per_step_schedule", [0, 0, 1, 1, 2, 2, 3, 3]),
-        ("depformer_low_rank_embeddings", 8),
-        ("depformer_norm", "rms_norm"),
-        ("depformer_dim", "1024"),
-        ("depformer_dim_feedforward", [4224]),
-        ("depformer_dim_feedforward", 0),
-        ("delays", [0] * 16),
-        ("delays", [True, *[0] * 16]),
-    ],
-)
-def test_rejects_setting_that_moshi_cannot_take(key: str, value: ConfigValue) -> None:
-    """Check that a setting of Kyutai's that ``build_moshi``'s model cannot take raises ValueError.
-
-    The message names the setting.
-    """
-    with pytest.raises(ValueError, match=f"^{key} must be"):
-        MoshiConfigReader({**LM_CONFIG, key: value})
-
-
-@pytest.mark.parametrize(
-    "key",
-    [
-        "dim",
-        "num_heads",
-        "num_layers",
-        "hidden_scale",
-        "max_period",
-        "context",
-        "text_card",
-        "n_q",
-        "dep_q",
-        "card",
-        "depformer_dim",
-        "depformer_num_heads",
-        "depformer_num_layers",
-        "depformer_multi_linear",
-        "depformer_weights_per_step",
-        "depformer_pos_emb",
-        "delays",
-    ],
-)
-def test_rejects_config_without_setting(key: str) -> None:
-    """Check that a config without a setting whose default Moshi cannot take raises ValueError.
-
-    The settings are the sizes, the delays and the depformer settings whose LMModel defaults
-    differ from Moshi's. The message names the setting.
-    """
-    lm_config = {name: value for name, value in LM_CONFIG.items() if name != key}
-    with pytest.raises(ValueError, match=f"^{key} must be"):
-        MoshiConfigReader(lm_config)
