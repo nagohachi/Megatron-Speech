@@ -53,8 +53,7 @@ def pad_rows(weight: torch.Tensor) -> torch.Tensor:
     return torch.nn.functional.pad(weight, (0, 0, 0, num_padding_rows))
 
 
-@pytest.fixture(name="embedding")
-def build_embedding(
+def load_reference_weights(
     reference: ScaledEmbedding, dtype: torch.dtype, tensor_parallel_size: int
 ) -> CodebookEmbedding:
     """Build the embedding under test with this rank's rows of the reference weights."""
@@ -67,6 +66,14 @@ def build_embedding(
     with torch.no_grad():
         weight.copy_(take_shard(pad_rows(reference.weight), 0))
     return embedding
+
+
+@pytest.fixture(name="embedding")
+def build_embedding(
+    reference: ScaledEmbedding, dtype: torch.dtype, tensor_parallel_size: int
+) -> CodebookEmbedding:
+    """Build the embedding under test for an LLM of ``dtype``."""
+    return load_reference_weights(reference, dtype, tensor_parallel_size)
 
 
 @pytest.fixture(name="codes")
@@ -130,8 +137,9 @@ def test_accepts_zero_frames(tensor_parallel_size: int) -> None:
 
 
 @pytest.fixture(name="checkpoint_dir")
-def save_checkpoint(embedding: CodebookEmbedding, tmp_path: Path) -> Path:
+def save_checkpoint(reference: ScaledEmbedding, tensor_parallel_size: int, tmp_path: Path) -> Path:
     """Save the embedding with TP over all processes; return the directory that every rank reads."""
+    embedding = load_reference_weights(reference, torch.float32, tensor_parallel_size)
     checkpoint_dir = take_rank0_path(tmp_path)
     dist_checkpointing.save(embedding.sharded_state_dict(), str(checkpoint_dir))
     return checkpoint_dir
@@ -151,7 +159,6 @@ def init_groups_without_tensor_parallelism(
     model_parallel_cuda_manual_seed(1234)
 
 
-@pytest.mark.parametrize("dtype", [torch.float32], ids=str)
 @pytest.mark.usefixtures("groups_without_tensor_parallelism")
 def test_checkpoint_loads_without_tensor_parallelism(
     checkpoint_dir: Path, reference: ScaledEmbedding
