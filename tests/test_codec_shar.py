@@ -111,18 +111,24 @@ def test_streams_hold_codes_of_each_channel(
 
 def test_turns_off_tf32(config_path: Path, tmp_path: Path) -> None:
     """Check that the conversion computes in fp32 without TF32, also where TF32 was on."""
+    # monkeypatch cannot restore allow_tf32 of torch.backends.cuda.matmul: it finds no attribute
+    # to set back and deletes it, which raises AttributeError.
+    initial_flags = (torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32)
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
-    main(
-        [
-            "--config",
-            str(config_path),
-            str(write_audio_shar(tmp_path, 1, 24000)),
-            str(tmp_path / "codes"),
-        ]
-    )
-    assert not torch.backends.cuda.matmul.allow_tf32
-    assert not torch.backends.cudnn.allow_tf32
+    try:
+        main(
+            [
+                "--config",
+                str(config_path),
+                str(write_audio_shar(tmp_path, 1, 24000)),
+                str(tmp_path / "codes"),
+            ]
+        )
+        assert not torch.backends.cuda.matmul.allow_tf32
+        assert not torch.backends.cudnn.allow_tf32
+    finally:
+        torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32 = initial_flags
 
 
 def test_cuts_hold_shape_of_codec_output(config_path: Path, tmp_path: Path) -> None:
