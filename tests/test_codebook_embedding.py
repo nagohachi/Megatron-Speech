@@ -53,7 +53,7 @@ def pad_rows(weight: torch.Tensor) -> torch.Tensor:
     return torch.nn.functional.pad(weight, (0, 0, 0, num_padding_rows))
 
 
-def load_reference_weights(
+def build_copy_of_reference(
     reference: ScaledEmbedding, dtype: torch.dtype, tensor_parallel_size: int
 ) -> CodebookEmbedding:
     """Build the embedding under test with this rank's rows of the reference weights."""
@@ -73,7 +73,7 @@ def build_embedding(
     reference: ScaledEmbedding, dtype: torch.dtype, tensor_parallel_size: int
 ) -> CodebookEmbedding:
     """Build the embedding under test for an LLM of ``dtype``."""
-    return load_reference_weights(reference, dtype, tensor_parallel_size)
+    return build_copy_of_reference(reference, dtype, tensor_parallel_size)
 
 
 @pytest.fixture(name="codes")
@@ -139,7 +139,7 @@ def test_accepts_zero_frames(tensor_parallel_size: int) -> None:
 @pytest.fixture(name="checkpoint_dir")
 def save_checkpoint(reference: ScaledEmbedding, tensor_parallel_size: int, tmp_path: Path) -> Path:
     """Save the embedding with TP over all processes; return the directory that every rank reads."""
-    embedding = load_reference_weights(reference, torch.float32, tensor_parallel_size)
+    embedding = build_copy_of_reference(reference, torch.float32, tensor_parallel_size)
     checkpoint_dir = take_rank0_path(tmp_path)
     dist_checkpointing.save(embedding.sharded_state_dict(), str(checkpoint_dir))
     return checkpoint_dir
