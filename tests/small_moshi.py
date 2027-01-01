@@ -17,6 +17,7 @@ from megatron_speech.data.aligned_streams import (
     StreamDelayer,
     WindowSplitter,
 )
+from megatron_speech.data.moshi import MoshiStreamConfig
 from megatron_speech.data.multi_stream import (
     TEXT_STREAM_NAME,
     MultiStreamExampleBuilder,
@@ -95,15 +96,13 @@ LM_CONFIG: ConfigDict = {
     "depformer_pos_emb": "none",
     "delays": [stream_delay.num_delay_frames for stream_delay in STREAM_DELAYS.values()],
 }
+STREAM_CONFIG = MoshiConfigReader(LM_CONFIG).build_stream_config()
 HEAD_DIM = LM_CONFIG["dim"] // LM_CONFIG["num_heads"]
 # Kyutai's windows: the last of the 29 frames is shorter than the others.
 WINDOWING = RecordingWindowing(
     WindowSplitter(MAX_WINDOW_FRAMES, split_evenly=False, min_frames=0),
     StreamDelayer(STREAM_DELAYS, keep_length=True),
     delay_whole_recording=False,
-)
-EXAMPLE_BUILDER = MultiStreamExampleBuilder(
-    MODEL_STREAM_NAMES, {PAD: PADDING_WEIGHT, EPAD: PADDING_WEIGHT}
 )
 # Frames where the second codebook of the user is absent, which Kyutai's code gives the id -1.
 ABSENT_FRAMES = slice(4, 7)
@@ -191,10 +190,32 @@ def build_recording_windows() -> list[AlignedStreams]:
     ]
 
 
-def run_reference(reference: LMModel, windows: list[AlignedStreams]) -> ReferenceLosses:
+def build_example_builder(stream_config: MoshiStreamConfig) -> MultiStreamExampleBuilder:
+    """Build the examples of Moshi's codebooks with Kyutai's weight of PAD and EPAD in the text."""
+    return MultiStreamExampleBuilder(
+        stream_config.audio_stream_names[: stream_config.dep_q],
+        {
+            stream_config.existing_text_padding_id: PADDING_WEIGHT,
+            stream_config.existing_text_end_padding_id: PADDING_WEIGHT,
+        },
+    )
+
+
+def run_reference(
+    reference: LMModel, windows: list[AlignedStreams], stream_config: MoshiStreamConfig
+) -> ReferenceLosses:
     """Run Kyutai's ``LMModel`` on each window and take the losses over all the windows.
 
     The windows are delayed already, so the forward of ``LMModel``, which delays, is not used.
+
+    Parameters
+    ----------
+    reference
+        The model, in fp32 or in bf16; the cross entropies are taken in fp32.
+    windows
+        Windows with the streams of ``stream_config``.
+    stream_config
+        Streams of the model, whose first ``dep_q`` codebooks have losses.
 
     Returns
     -------
@@ -204,11 +225,14 @@ def run_reference(reference: LMModel, windows: list[AlignedStreams]) -> Referenc
         moshi-finetune. ``audio_loss``: mean of the cross entropies of Moshi's codebooks over
         their targets, with a weight of ``FIRST_CODEBOOK_WEIGHT`` for the first codebook.
     """
+    example_builder = build_example_builder(stream_config)
     text_sums = []
     audio_sums = []
     for window in windows:
-        example = EXAMPLE_BUILDER.build(window)
-        streams = [window.streams[name] for name in [TEXT_STREAM_NAME, *AUDIO_STREAM_NAMES]]
+        example = example_builder.build(window)
+        streams = [
+            window.streams[name] for name in [TEXT_STREAM_NAME, *stream_config.audio_stream_names]
+        ]
         codes = torch.stack(
             [
                 stream.values.where(stream.present_frame_mask, reference.zero_token_id)
@@ -224,16 +248,16 @@ def run_reference(reference: LMModel, windows: list[AlignedStreams]) -> Referenc
         text_mask = target_masks[0]
         text_weights = example.loss_mask.cuda()[text_mask]
         text_cross_entropies = torch.nn.functional.cross_entropy(
-            text_logits[0, 0, text_mask], targets[0, text_mask], reduction="none"
+            text_logits[0, 0, text_mask].float(), targets[0, text_mask], reduction="none"
         )
         text_sums.append(
             torch.stack([(text_cross_entropies * text_weights).sum(), text_weights.sum()])
         )
-        for index in range(NUM_CODEBOOKS):
+        for index in range(stream_config.dep_q):
             mask = target_masks[1 + index]
             weight = FIRST_CODEBOOK_WEIGHT if index == 0 else 1.0
             cross_entropies = torch.nn.functional.cross_entropy(
-                audio_logits[0, index, mask], targets[1 + index, mask], reduction="none"
+                audio_logits[0, index, mask].float(), targets[1 + index, mask], reduction="none"
             )
             audio_sums.append(torch.stack([cross_entropies.sum() * weight, mask.sum() * weight]))
     text_sum, text_weight = torch.stack(text_sums).sum(0)
@@ -242,7 +266,7 @@ def run_reference(reference: LMModel, windows: list[AlignedStreams]) -> Referenc
 
 
 def calc_forward_step_losses(
-    moshi: MultiStreamMimoModel, windows: list[AlignedStreams]
+    moshi: MultiStreamMimoModel, windows: list[AlignedStreams], stream_config: MoshiStreamConfig
 ) -> dict[str, torch.Tensor]:
     """Run the forward step of training on the packed windows, and return its losses.
 
@@ -255,10 +279,12 @@ def calc_forward_step_losses(
         the audio loss, with its graph.
     """
     batch = PackedMultiStreamBatch.build(
-        [EXAMPLE_BUILDER.build(window) for window in windows], pad_to_multiple=1
+        [build_example_builder(stream_config).build(window) for window in windows],
+        pad_to_multiple=1,
     )
     forward_step = MultiStreamForwardStep(
-        moshi.language_model.config, dict.fromkeys(AUDIO_STREAM_NAMES, STREAM_ENCODER_ARGUMENT)
+        moshi.language_model.config,
+        dict.fromkeys(stream_config.audio_stream_names, STREAM_ENCODER_ARGUMENT),
     )
     loss, report_losses = forward_step(iter([batch]), moshi)
     _, report = report_losses(loss)

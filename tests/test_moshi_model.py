@@ -23,6 +23,7 @@ from tests.small_moshi import (
     LM_CONFIG,
     MODEL_STREAM_NAMES,
     NUM_CODEBOOKS,
+    STREAM_CONFIG,
     TABLE_ROW_MULTIPLE,
     TEXT_CARD,
     TEXT_LOSS_WEIGHT,
@@ -194,8 +195,8 @@ def test_losses_match_moshi(
 ) -> None:
     """Check that the text, audio and total losses are those of Kyutai's ``LMModel``."""
     with torch.no_grad():
-        losses = calc_forward_step_losses(moshi, windows)
-        reference_losses = run_reference(reference, windows)
+        losses = calc_forward_step_losses(moshi, windows, STREAM_CONFIG)
+        reference_losses = run_reference(reference, windows, STREAM_CONFIG)
     expected = {
         "text loss": reference_losses.text_loss,
         "audio loss": reference_losses.audio_loss,
@@ -221,8 +222,8 @@ def test_gradients_match_moshi(
     tensor_parallel_size: int,
 ) -> None:
     """Check that the total loss gives every parameter the gradient of Kyutai's ``LMModel``."""
-    calc_forward_step_losses(moshi, windows)["total loss"].backward()
-    reference_losses = run_reference(reference, windows)
+    calc_forward_step_losses(moshi, windows, STREAM_CONFIG)["total loss"].backward()
+    reference_losses = run_reference(reference, windows, STREAM_CONFIG)
     (
         TEXT_LOSS_WEIGHT * reference_losses.text_loss
         + AUDIO_LOSS_WEIGHT * reference_losses.audio_loss
