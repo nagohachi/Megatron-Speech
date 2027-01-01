@@ -12,12 +12,18 @@ Overrides are ``key.subkey=value`` tokens; values are parsed as YAML scalars
 """
 
 import copy
+from dataclasses import MISSING, fields
 from pathlib import Path
+from types import UnionType
+from typing import get_args
 
 import yaml
 
 type ConfigValue = str | int | float | bool | list[ConfigValue] | dict[str, ConfigValue] | None
 type ConfigDict = dict[str, ConfigValue]
+# Types of the config fields whose values RunConfigLoader.build_section checks, with the words
+# of its error messages.
+SCALAR_TYPE_NAMES = {bool: "true or false", int: "an int", float: "a number", str: "a string"}
 
 
 class RunConfigLoader:
@@ -59,3 +65,71 @@ class RunConfigLoader:
             else:
                 out[key] = copy.deepcopy(value)
         return out
+
+    @classmethod
+    def build_section[ConfigT](
+        cls, config_class: type[ConfigT], section: ConfigValue, section_name: str
+    ) -> ConfigT:
+        """Build the config object of one section of a run config, and check the section.
+
+        Parameters
+        ----------
+        config_class
+            Dataclass whose fields are the settings of the section.
+        section
+            The section. The values that are not YAML values, such as a path, are converted by
+            the caller.
+        section_name
+            Dotted name of the section, such as ``data.windows``; error messages name it.
+
+        Raises
+        ------
+        ValueError
+            When the section is not a mapping, has an unknown setting, lacks one without a
+            default, or has a value that is not of the type of a bool, int, float or str field.
+        """
+
+        def check_value(key: str, value: ConfigValue, annotation: type | UnionType) -> None:
+            """Raise ValueError if ``value`` is not of the scalar type of its field.
+
+            Fields of other types, such as a path or a nested config, are converted and checked
+            by the caller. ``X | None`` also takes None.
+            """
+            allowed_types = get_args(annotation) if isinstance(annotation, UnionType) else ()
+            if value is None and type(None) in allowed_types:
+                return
+            scalar_types = [
+                scalar_type
+                for scalar_type in (allowed_types or (annotation,))
+                if scalar_type in SCALAR_TYPE_NAMES
+            ]
+            if not scalar_types:
+                return
+            # bool is a subclass of int, and a YAML int is a valid float.
+            value_types = {type(value)}
+            if type(value) is int:
+                value_types.add(float)
+            if value_types.isdisjoint(scalar_types):
+                expected = " or ".join(
+                    SCALAR_TYPE_NAMES[scalar_type] for scalar_type in scalar_types
+                )
+                raise ValueError(f"{section_name}.{key} must be {expected}, got {value!r}")
+
+        if not isinstance(section, dict):
+            raise ValueError(f"{section_name} must be a mapping, got {section!r}")
+        config_fields = {config_field.name: config_field for config_field in fields(config_class)}
+        unknown_keys = sorted(section.keys() - config_fields.keys())
+        if unknown_keys:
+            raise ValueError(f"{section_name} has no settings {unknown_keys}")
+        missing_keys = [
+            name
+            for name, config_field in config_fields.items()
+            if config_field.default is MISSING
+            and config_field.default_factory is MISSING
+            and name not in section
+        ]
+        if missing_keys:
+            raise ValueError(f"{section_name} needs the settings {missing_keys}")
+        for key, value in section.items():
+            check_value(key, value, config_fields[key].type)
+        return config_class(**section)

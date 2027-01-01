@@ -248,8 +248,9 @@ class MoshiDepthDecoderConfig:
     - ``first_codebook_weight_multiplier``: weight of the loss of the first codebook, Moshi's
       semantic codebook, relative to the others (100 in Kyutai's moshi-finetune).
     - ``make_vocab_size_divisible_by``: multiple that the rows of the embedding tables are
-      padded to, as Megatron's setting of the same name pads the word embeddings. It does not
-      depend on the tensor parallel size, so that a checkpoint loads with another one.
+      padded to. Unlike Megatron's setting of the same name, it is not multiplied by the tensor
+      parallel size, so that the tables have the same shape with every tensor parallel size.
+      Optimizer states, which load only with the shape they were saved with, then do so too.
     """
 
     depth_config: MoshiDepthConfig
