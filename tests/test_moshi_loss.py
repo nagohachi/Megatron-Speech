@@ -64,6 +64,12 @@ KYUTAI_EXAMPLE_BUILDER = MultiStreamExampleBuilder(
 JMOSHI_EXAMPLE_BUILDER = MultiStreamExampleBuilder(
     AUDIO_STREAM_NAMES[:NUM_CODEBOOKS], {PAD: PADDING_WEIGHT}
 )
+# Mask of a stream of one window that is absent, or that has no target.
+EMPTY_FRAME_MASK = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
+# A recording of one window whose text has PAD and a word.
+WITH_ONE_WINDOW = pytest.mark.parametrize(
+    ("text_token_ids", "num_frames"), [([PAD, 5], MAX_WINDOW_FRAMES)]
+)
 # A text with words, PAD and EPAD, and texts that lack some of them.
 WITH_TEXTS = pytest.mark.parametrize(
     "text_token_ids",
@@ -122,6 +128,7 @@ def build_calculator(lm_model: LMModel, average_padding_separately: bool) -> Mos
     )
 
 
+@pytest.fixture(name="recording")
 def build_recording(text_token_ids: list[int], num_frames: int) -> AlignedStreams:
     """Build random audio and a random text of ``text_token_ids``, before the delay."""
     generator = torch.Generator().manual_seed(num_frames)
@@ -329,13 +336,9 @@ def check_losses(losses: MoshiLosses, expected_losses: MoshiLosses, dtype: torch
 # One window, and three windows of which the last is shorter.
 @pytest.mark.parametrize("num_frames", [12, 29])
 def test_losses_match_kyutai(
-    calculator: MoshiLossCalculator,
-    text_token_ids: list[int],
-    num_frames: int,
-    dtype: torch.dtype,
+    calculator: MoshiLossCalculator, recording: AlignedStreams, dtype: torch.dtype
 ) -> None:
     """Check that the losses are those of moshi-finetune for the windows in one batch."""
-    recording = build_recording(text_token_ids, num_frames)
     check_losses(
         calc_losses_of_windows(calculator, recording, KYUTAI_WINDOWING),
         run_kyutai_training_code(
@@ -351,13 +354,9 @@ def test_losses_match_kyutai(
 # One window and three windows, after the two frames that the delay and the initial frame add.
 @pytest.mark.parametrize("num_frames", [10, 29])
 def test_losses_match_jmoshi(
-    calculator: MoshiLossCalculator,
-    text_token_ids: list[int],
-    num_frames: int,
-    dtype: torch.dtype,
+    calculator: MoshiLossCalculator, recording: AlignedStreams, dtype: torch.dtype
 ) -> None:
     """Check that the losses are those of J-Moshi's code for the windows in one batch."""
-    recording = build_recording(text_token_ids, num_frames)
     check_losses(
         calc_losses_of_windows(calculator, recording, JMOSHI_WINDOWING),
         run_jmoshi_training_code(
@@ -369,13 +368,14 @@ def test_losses_match_jmoshi(
 
 @pytest.mark.parametrize("dtype", [torch.float32], ids=str)
 @pytest.mark.parametrize("average_padding_separately", [False, True])
-def test_loss_without_targets_is_zero(calculator: MoshiLossCalculator) -> None:
+@WITH_ONE_WINDOW
+def test_loss_without_targets_is_zero(
+    calculator: MoshiLossCalculator, recording: AlignedStreams
+) -> None:
     """Check that a window whose streams are only inputs, such as a prompt, has losses of 0."""
-    recording = build_recording([PAD, 5], MAX_WINDOW_FRAMES)
-    empty_frame_mask = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
     prompt = AlignedStreams(
         {
-            name: replace(stream, target_frame_mask=empty_frame_mask)
+            name: replace(stream, target_frame_mask=EMPTY_FRAME_MASK)
             for name, stream in recording.streams.items()
         }
     )
@@ -385,14 +385,15 @@ def test_loss_without_targets_is_zero(calculator: MoshiLossCalculator) -> None:
 
 @pytest.mark.parametrize("average_padding_separately", [False])
 @pytest.mark.parametrize("dtype", [torch.float32], ids=str)
-def test_absent_stream_is_no_input(calculator: MoshiLossCalculator) -> None:
+@WITH_ONE_WINDOW
+def test_absent_stream_is_no_input(
+    calculator: MoshiLossCalculator, recording: AlignedStreams
+) -> None:
     """Check that the values of the user's audio do not change the losses where it is absent."""
-    recording = build_recording([PAD, 5], MAX_WINDOW_FRAMES)
-    empty_frame_mask = torch.zeros(MAX_WINDOW_FRAMES, dtype=torch.bool)
     losses_of_values = []
     for value in (1, 2):
         absent_stream = FrameStream(
-            torch.full((MAX_WINDOW_FRAMES,), value), empty_frame_mask, empty_frame_mask
+            torch.full((MAX_WINDOW_FRAMES,), value), EMPTY_FRAME_MASK, EMPTY_FRAME_MASK
         )
         user_streams = dict.fromkeys(AUDIO_STREAM_NAMES[NUM_CODEBOOKS:], absent_stream)
         losses_of_values.append(
