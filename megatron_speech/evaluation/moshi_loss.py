@@ -61,11 +61,6 @@ class MoshiLosses:
     text_loss: float
     audio_loss: float
 
-    @property
-    def total_loss(self) -> float:
-        """Sum of the text loss and the audio loss."""
-        return self.text_loss + self.audio_loss
-
 
 @dataclass
 class MoshiLossCalculator:
