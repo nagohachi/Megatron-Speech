@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> None:
                 f"checkpoint_dir holds a model of {type(config).__name__}, which this script "
                 "does not write (expected SpeechLLMConfig or MoshiConfig)"
             )
-        if isinstance(config, MoshiConfig) and not Path(args.source_checkpoint).is_dir():
+        if isinstance(config, MoshiConfig) and not source_path.is_dir():
             raise ValueError(
                 "source_checkpoint must be the directory of a Kyutai checkpoint for Moshi, got "
                 f"{args.source_checkpoint}"
@@ -93,10 +93,9 @@ def main(argv: list[str] | None = None) -> None:
             )
         mappings = CONFIG_READERS[hf_config.model_type](hf_config).build_mappings()
         if config.lora_config is not None:
-            hf_directory = Path(args.source_checkpoint)
             # A relative path would not lead to the base model from another working directory.
             base_model = (
-                str(hf_directory.absolute()) if hf_directory.is_dir() else args.source_checkpoint
+                str(source_path.absolute()) if source_path.is_dir() else args.source_checkpoint
             )
             PeftAdapterConverter(mappings).save_adapter(model, args.output_dir, base_model)
         else:
@@ -106,7 +105,17 @@ def main(argv: list[str] | None = None) -> None:
                 args.output_dir,
             )
 
+    def save_moshi(config: MoshiConfig, model: MegatronModule) -> None:
+        """Write Moshi as a Kyutai checkpoint, laid out as the one in ``source_checkpoint``."""
+        MappingBridge(
+            MoshiConfigReader(config.lm_config).build_mappings(config.stream_names)
+        ).save_safetensors_checkpoint(
+            [model], KyutaiCheckpoint(source_path, config.lm_config["dep_q"]), args.output_dir
+        )
+
     args = parse_args()
+    # A Hugging Face model id for a speech LLM, or a directory.
+    source_path = Path(args.source_checkpoint)
     logging.basicConfig(level=logging.INFO)
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
     torch.distributed.init_process_group(backend="nccl")
@@ -134,13 +143,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     model.load_state_dict(state_dict["model"])
     if isinstance(config, MoshiConfig):
-        MappingBridge(
-            MoshiConfigReader(config.lm_config).build_mappings(config.stream_names)
-        ).save_safetensors_checkpoint(
-            [model],
-            KyutaiCheckpoint(Path(args.source_checkpoint), config.lm_config["dep_q"]),
-            args.output_dir,
-        )
+        save_moshi(config, model)
     else:
         save_speech_llm(config, model)
     logger.info("wrote %s to %s", args.checkpoint_dir, args.output_dir)
