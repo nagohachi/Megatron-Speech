@@ -37,7 +37,9 @@ DEPTH_CONFIG = MoshiDepthConfig(
 # Names of the streams of the codebooks, in the order that the decoder predicts them; the
 # tests pass the streams in another order.
 STREAM_NAMES = [f"codebook_{index}" for index in range(DEPTH_CONFIG.num_codebooks)]
-FIRST_CODEBOOK_WEIGHT_MULTIPLIER = 100.0
+DECODER_CONFIG = MoshiDepthDecoderConfig(
+    DEPTH_CONFIG, STREAM_NAMES, first_codebook_weight_multiplier=100.0
+)
 # The codebook that is absent at frame 0 while the others are present, so that the input of
 # the next codebook takes a zero embedding there.
 ABSENT_CODEBOOK = 2
@@ -84,15 +86,6 @@ def build_llm_config(dtype: torch.dtype, tensor_parallel_size: int) -> Transform
         bf16=dtype == torch.bfloat16,
         params_dtype=dtype,
     )
-
-
-def build_depth_transformer(dtype: torch.dtype, tensor_parallel_size: int) -> MoshiDepthTransformer:
-    """Build the depth transformer under test for an LLM of ``dtype``."""
-    return MoshiDepthTransformer(
-        DEPTH_CONFIG,
-        build_llm_config(dtype, tensor_parallel_size),
-        ProcessGroupCollection.use_mpu_process_groups(),
-    ).cuda()
 
 
 def calc_reference_transformer_shards(
@@ -146,7 +139,11 @@ def load_reference_weights_into_depth_transformer(
     reference_transformer: StreamingTransformer, dtype: torch.dtype, tensor_parallel_size: int
 ) -> MoshiDepthTransformer:
     """Build the depth transformer under test with this rank's part of the reference weights."""
-    depth_transformer = build_depth_transformer(dtype, tensor_parallel_size)
+    depth_transformer = MoshiDepthTransformer(
+        DEPTH_CONFIG,
+        build_llm_config(dtype, tensor_parallel_size),
+        ProcessGroupCollection.use_mpu_process_groups(),
+    ).cuda()
     parameters = dict(depth_transformer.named_parameters())
     shards = calc_reference_transformer_shards(dict(reference_transformer.named_parameters()))
     assert parameters.keys() == shards.keys()
@@ -230,45 +227,6 @@ def test_batch_without_audio_gives_zero_gradients(
     for name, weight in depth_transformer.named_parameters():
         assert weight.grad is not None, name
         assert not weight.grad.any(), name
-
-
-@pytest.fixture(name="checkpoint_dir")
-def save_checkpoint(depth_transformer: MoshiDepthTransformer, tmp_path: Path) -> Path:
-    """Save the depth transformer with TP over all processes; return the directory."""
-    checkpoint_dir = take_rank0_path(tmp_path)
-    dist_checkpointing.save(depth_transformer.sharded_state_dict(), str(checkpoint_dir))
-    return checkpoint_dir
-
-
-@pytest.fixture(name="groups_without_tensor_parallelism")
-def init_groups_without_tensor_parallelism(
-    checkpoint_dir: Path, tensor_parallel_size: int
-) -> Iterator[None]:
-    """Rebuild Megatron's process groups with TP=1 after the checkpoint is saved."""
-    parallel_state.destroy_model_parallel()
-    parallel_state.initialize_model_parallel(tensor_model_parallel_size=1)
-    model_parallel_cuda_manual_seed(1234)
-    yield
-    parallel_state.destroy_model_parallel()
-    parallel_state.initialize_model_parallel(tensor_model_parallel_size=tensor_parallel_size)
-    model_parallel_cuda_manual_seed(1234)
-
-
-@pytest.mark.parametrize("dtype", [torch.float32], ids=str)
-@pytest.mark.usefixtures("groups_without_tensor_parallelism")
-def test_checkpoint_loads_without_tensor_parallelism(
-    checkpoint_dir: Path, reference_transformer: StreamingTransformer
-) -> None:
-    """Check that a checkpoint saved with TP over all processes gives the weights with TP=1."""
-    depth_transformer = build_depth_transformer(torch.float32, 1)
-    depth_transformer.load_state_dict(
-        dist_checkpointing.load(depth_transformer.sharded_state_dict(), str(checkpoint_dir))
-    )
-    reference_weights = calc_reference_transformer_shards(
-        dict(reference_transformer.named_parameters())
-    )
-    for name, weight in depth_transformer.named_parameters():
-        assert torch.equal(weight, reference_weights[name]), name
 
 
 @pytest.mark.parametrize(
@@ -363,11 +321,10 @@ def calc_reference_decoder_shards(
     dict[str, torch.Tensor]
         Parts of the tensors, by the names of the parameters of ``MoshiDepthDecoder``.
     """
-    tensor_parallel_size = parallel_state.get_tensor_model_parallel_world_size()
 
     def take_table_shard(table: torch.Tensor) -> torch.Tensor:
-        """Pad the rows of an embedding table to a multiple of the TP size, and take a shard."""
-        num_padding_rows = -table.size(0) % tensor_parallel_size
+        """Pad the rows of an embedding table as the decoder does, and take this rank's shard."""
+        num_padding_rows = -table.size(0) % DECODER_CONFIG.make_vocab_size_divisible_by
         return take_shard(torch.nn.functional.pad(table, (0, 0, 0, num_padding_rows)), 0)
 
     transformer_tensors = {
@@ -398,11 +355,8 @@ def calc_reference_decoder_shards(
 
 def build_depth_decoder(dtype: torch.dtype, tensor_parallel_size: int) -> MoshiDepthDecoder:
     """Build the decoder under test for an LLM of ``dtype``."""
-    decoder_config = MoshiDepthDecoderConfig(
-        DEPTH_CONFIG, STREAM_NAMES, FIRST_CODEBOOK_WEIGHT_MULTIPLIER
-    )
     return MoshiDepthDecoder(
-        decoder_config,
+        DECODER_CONFIG,
         build_llm_config(dtype, tensor_parallel_size),
         ProcessGroupCollection.use_mpu_process_groups(),
     ).cuda()
@@ -512,7 +466,7 @@ def run_reference_decoder(
         reduction="none",
     ).view_as(inputs.codes)
     weights = inputs.target_masks.float()
-    weights[0] *= FIRST_CODEBOOK_WEIGHT_MULTIPLIER
+    weights[0] *= DECODER_CONFIG.first_codebook_weight_multiplier
     return (losses * weights).sum() / weights.sum()
 
 
@@ -594,24 +548,81 @@ def test_decoder_without_frames_gives_zero_loss_and_gradients(
         ({"stream_names": STREAM_NAMES[1:]}, "stream_names has 7 streams"),
         ({"stream_names": [STREAM_NAMES[0], *STREAM_NAMES[:-1]]}, "a stream twice"),
         ({"first_codebook_weight_multiplier": -1.0}, "first_codebook_weight_multiplier"),
+        ({"make_vocab_size_divisible_by": 0}, "make_vocab_size_divisible_by"),
     ],
 )
 def test_rejects_invalid_decoder_config(
-    changes: dict[str, list[str] | float], message: str
+    changes: dict[str, list[str] | float | int], message: str
 ) -> None:
-    """Check that streams that do not match the codebooks or a negative weight raise ValueError."""
-    decoder_config = MoshiDepthDecoderConfig(DEPTH_CONFIG, STREAM_NAMES)
+    """Check that streams that do not match the codebooks or an invalid number raise ValueError."""
     with pytest.raises(ValueError, match=message):
-        replace(decoder_config, **changes)
+        replace(DECODER_CONFIG, **changes)
 
 
-def test_rejects_audio_vocab_size_that_ranks_cannot_split() -> None:
-    """Check that codes that the ranks cannot split over the output layers raise ValueError.
+@pytest.mark.parametrize(
+    ("decoder_config", "name"),
+    [
+        (DECODER_CONFIG, "audio_vocab_size"),
+        (
+            replace(
+                DECODER_CONFIG,
+                depth_config=replace(DEPTH_CONFIG, audio_vocab_size=32),
+                make_vocab_size_divisible_by=130,
+            ),
+            "make_vocab_size_divisible_by",
+        ),
+    ],
+)
+def test_rejects_size_that_ranks_cannot_split_in_decoder(
+    decoder_config: MoshiDepthDecoderConfig, name: str
+) -> None:
+    """Check that rows that 4 ranks cannot split raise ValueError that names the setting.
 
-    ``DEPTH_CONFIG`` has 30 codes, which 4 ranks cannot split.
+    ``DEPTH_CONFIG`` has 30 codes; with 32 codes, a multiple of 130 rows is no multiple of 4.
     """
     llm_config = TransformerConfig(
         num_layers=1, hidden_size=64, num_attention_heads=4, tensor_model_parallel_size=4
     )
-    with pytest.raises(ValueError, match="audio_vocab_size"):
-        MoshiDepthDecoder(MoshiDepthDecoderConfig(DEPTH_CONFIG, STREAM_NAMES), llm_config)
+    with pytest.raises(ValueError, match=name):
+        MoshiDepthDecoder(decoder_config, llm_config)
+
+
+@pytest.fixture(name="checkpoint_dir")
+def save_checkpoint(depth_decoder: MoshiDepthDecoder, tmp_path: Path) -> Path:
+    """Save the decoder with TP over all processes; return the directory that every rank reads."""
+    checkpoint_dir = take_rank0_path(tmp_path)
+    dist_checkpointing.save(depth_decoder.sharded_state_dict(), str(checkpoint_dir))
+    return checkpoint_dir
+
+
+@pytest.fixture(name="groups_without_tensor_parallelism")
+def init_groups_without_tensor_parallelism(
+    checkpoint_dir: Path, tensor_parallel_size: int
+) -> Iterator[None]:
+    """Rebuild Megatron's process groups with TP=1 after the checkpoint is saved."""
+    parallel_state.destroy_model_parallel()
+    parallel_state.initialize_model_parallel(tensor_model_parallel_size=1)
+    model_parallel_cuda_manual_seed(1234)
+    yield
+    parallel_state.destroy_model_parallel()
+    parallel_state.initialize_model_parallel(tensor_model_parallel_size=tensor_parallel_size)
+    model_parallel_cuda_manual_seed(1234)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32], ids=str)
+@pytest.mark.usefixtures("groups_without_tensor_parallelism")
+def test_checkpoint_loads_without_tensor_parallelism(
+    checkpoint_dir: Path, reference_lm_model: LMModel
+) -> None:
+    """Check that a checkpoint saved with TP over all processes gives the weights with TP=1.
+
+    The decoder holds the gated MLPs of the depth transformer and the padded embedding tables,
+    whose parts on each rank a checkpoint of another TP size must put in their places.
+    """
+    depth_decoder = build_depth_decoder(torch.float32, 1)
+    depth_decoder.load_state_dict(
+        dist_checkpointing.load(depth_decoder.sharded_state_dict(), str(checkpoint_dir))
+    )
+    reference_weights = calc_reference_decoder_shards(dict(reference_lm_model.named_parameters()))
+    for name, weight in depth_decoder.named_parameters():
+        assert torch.equal(weight, reference_weights[name]), name

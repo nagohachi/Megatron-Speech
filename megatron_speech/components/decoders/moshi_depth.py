@@ -247,14 +247,18 @@ class MoshiDepthDecoderConfig:
       them, one for each of ``depth_config.num_codebooks``.
     - ``first_codebook_weight_multiplier``: weight of the loss of the first codebook, Moshi's
       semantic codebook, relative to the others (100 in Kyutai's moshi-finetune).
+    - ``make_vocab_size_divisible_by``: multiple that the rows of the embedding tables are
+      padded to, as Megatron's setting of the same name pads the word embeddings. It does not
+      depend on the tensor parallel size, so that a checkpoint loads with another one.
     """
 
     depth_config: MoshiDepthConfig
     stream_names: list[str]
     first_codebook_weight_multiplier: float = 1.0
+    make_vocab_size_divisible_by: int = 128
 
     def __post_init__(self) -> None:
-        """Raise ValueError for streams that do not match the codebooks, or a negative weight."""
+        """Raise ValueError for streams that do not match the codebooks, or an invalid number."""
         num_codebooks = self.depth_config.num_codebooks
         if len(self.stream_names) != num_codebooks:
             raise ValueError(
@@ -267,6 +271,11 @@ class MoshiDepthDecoderConfig:
             raise ValueError(
                 "first_codebook_weight_multiplier must not be negative, got "
                 f"{self.first_codebook_weight_multiplier}"
+            )
+        if self.make_vocab_size_divisible_by < 1:
+            raise ValueError(
+                "make_vocab_size_divisible_by must be at least 1, got "
+                f"{self.make_vocab_size_divisible_by}"
             )
 
 
@@ -282,7 +291,7 @@ class MoshiDepthDecoder(MegatronModule):
     frames where it is absent.
 
     The output layers and the embedding tables are split by rows over the tensor parallel
-    ranks, with the rows of the tables padded to a multiple of the tensor parallel size.
+    ranks, with the rows of the tables padded to a multiple of ``make_vocab_size_divisible_by``.
     """
 
     def __init__(
@@ -296,16 +305,20 @@ class MoshiDepthDecoder(MegatronModule):
         Raises
         ------
         ValueError
-            If the tensor parallel ranks cannot split ``audio_vocab_size``, or for the reasons
-            of ``MoshiDepthTransformer``.
+            If the tensor parallel ranks cannot split ``audio_vocab_size`` or
+            ``make_vocab_size_divisible_by``, or for the reasons of ``MoshiDepthTransformer``.
         """
         depth_config = decoder_config.depth_config
         tp_size = llm_config.tensor_model_parallel_size
-        if depth_config.audio_vocab_size % tp_size:
-            raise ValueError(
-                f"audio_vocab_size={depth_config.audio_vocab_size} cannot be split over "
-                f"{tp_size} tensor parallel ranks"
-            )
+        row_multiple = decoder_config.make_vocab_size_divisible_by
+        for name, value in (
+            ("audio_vocab_size", depth_config.audio_vocab_size),
+            ("make_vocab_size_divisible_by", row_multiple),
+        ):
+            if value % tp_size:
+                raise ValueError(
+                    f"{name}={value} cannot be split over {tp_size} tensor parallel ranks"
+                )
         depth_transformer = MoshiDepthTransformer(depth_config, llm_config, pg_collection)
         config = depth_transformer.config
         super().__init__(config=config)
@@ -335,11 +348,13 @@ class MoshiDepthDecoder(MegatronModule):
         )
         self.input_projections = build_linear(depth_config.input_size, depth_config.hidden_size)
         self.text_embed_tokens = build_table(
-            math.ceil((depth_config.vocab_size + 1) / tp_size) * tp_size
+            math.ceil((depth_config.vocab_size + 1) / row_multiple) * row_multiple
         )
         # The last codebook is no input, since no codebook comes after it.
         self.embed_tokens = ShardedModuleList(
-            build_table(math.ceil((depth_config.audio_vocab_size + 1) / tp_size) * tp_size)
+            build_table(
+                math.ceil((depth_config.audio_vocab_size + 1) / row_multiple) * row_multiple
+            )
             for _ in range(num_codebooks - 1)
         )
         self.depth_transformer = depth_transformer
