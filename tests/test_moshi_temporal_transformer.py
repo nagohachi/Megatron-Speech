@@ -293,6 +293,7 @@ def test_ffn_size_matches_moshi(hidden_scale: float) -> None:
         ("depformer_norm", "rms_norm"),
         ("depformer_dim", "1024"),
         ("depformer_dim_feedforward", [4224]),
+        ("depformer_dim_feedforward", 0),
         ("delays", [0] * 16),
         ("delays", [True, *[0] * 16]),
     ],

@@ -65,8 +65,8 @@ class MoshiConfigReader:
             embeddings or a ``depformer_norm``. Also for a missing or mistyped size: ``dim``,
             ``num_heads``, ``num_layers``, ``context``, ``text_card``, ``n_q``, ``dep_q``,
             ``card``, ``depformer_dim``, ``depformer_num_heads`` or ``depformer_num_layers``
-            that is not an int, a ``depformer_dim_feedforward`` that is neither an int nor None,
-            a ``dep_q`` outside 1 to ``n_q``, ``delays`` that are not ``n_q + 1`` ints, a
+            that is not an int, a ``depformer_dim_feedforward`` that is neither a positive int nor
+            None, a ``dep_q`` outside 1 to ``n_q``, ``delays`` that are not ``n_q + 1`` ints, a
             ``hidden_scale`` that is not a number or a ``max_period`` that is not a whole number.
         """
         # LMModel's defaults, for the settings that a config may leave out. A depformer_ setting
@@ -123,9 +123,10 @@ class MoshiConfigReader:
         if depformer_dim_feedforward is not None and (
             isinstance(depformer_dim_feedforward, bool)
             or not isinstance(depformer_dim_feedforward, int)
+            or depformer_dim_feedforward < 1
         ):
             raise ValueError(
-                "depformer_dim_feedforward must be an int or None, got "
+                "depformer_dim_feedforward must be a positive int or None, got "
                 f"{depformer_dim_feedforward!r}"
             )
         if not 1 <= lm_config["dep_q"] <= lm_config["n_q"]:
@@ -219,10 +220,10 @@ class MoshiConfigReader:
         """
         lm_config = self.lm_config
         depformer_dim = lm_config["depformer_dim"]
-        # LMModel's default for a config without it.
-        depformer_dim_feedforward = lm_config.get("depformer_dim_feedforward") or int(
-            lm_config["hidden_scale"] * depformer_dim
-        )
+        depformer_dim_feedforward = lm_config.get("depformer_dim_feedforward")
+        if depformer_dim_feedforward is None:
+            # LMModel's default.
+            depformer_dim_feedforward = int(lm_config["hidden_scale"] * depformer_dim)
         depth_config = MoshiDepthConfig(
             hidden_size=depformer_dim,
             num_hidden_layers=lm_config["depformer_num_layers"],
