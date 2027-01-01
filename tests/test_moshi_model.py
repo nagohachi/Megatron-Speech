@@ -110,7 +110,7 @@ DECODER_TABLE_ROW_MULTIPLE = MoshiDepthDecoderConfig.make_vocab_size_divisible_b
 # differs from itself in fp32 by up to 5.03e-02 on the same seeds.
 GRADIENT_TOLERANCES = {**TOLERANCES, torch.bfloat16: 6e-2}
 
-pytestmark = [pytest.mark.gpu, WITH_DTYPES]
+pytestmark = pytest.mark.gpu
 
 
 @dataclass
@@ -393,6 +393,7 @@ def calc_forward_step_losses(
     return {**{name: value[0] for name, value in report.items()}, "total loss": loss}
 
 
+@WITH_DTYPES
 def test_losses_match_moshi(
     moshi: MultiStreamMimoModel,
     reference: LMModel,
@@ -420,6 +421,7 @@ def test_losses_match_moshi(
     assert max(errors.values()) < TOLERANCES[dtype], errors
 
 
+@WITH_DTYPES
 def test_gradients_match_moshi(
     moshi: MultiStreamMimoModel,
     reference: LMModel,
@@ -448,22 +450,38 @@ def test_gradients_match_moshi(
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "message"),
+    ("setting", "value", "message"),
     [
         ("user_stream_names", ["moshi_0"], "must differ from each other"),
         ("user_stream_names", [TEXT_STREAM_NAME], "must differ from each other"),
         ("num_text_output_tokens", TEXT_CARD - 1, "num_text_output_tokens"),
         ("embedding_config", CodebookEmbeddingConfig(num_codes=AUDIO_CARD * 2), "num_codes"),
+        (
+            "decoder_config",
+            MoshiDepthDecoderConfig(
+                replace(DEPTH_CONFIG, input_size=LM_CONFIG["dim"] // 2), MODEL_STREAM_NAMES
+            ),
+            "input_size",
+        ),
+        ("llm_config.vocab_size", TEXT_CARD, "llm_config.vocab_size"),
+        ("llm_config.transformer.pipeline_model_parallel_size", 2, "pipeline_model_parallel_size"),
     ],
 )
 def test_rejects_invalid_config(
-    dtype: torch.dtype,
     tensor_parallel_size: int,
-    field: str,
-    value: list[str] | int | CodebookEmbeddingConfig,
+    setting: str,
+    value: list[str] | int | CodebookEmbeddingConfig | MoshiDepthDecoderConfig,
     message: str,
 ) -> None:
-    """Check that streams that repeat or sizes that differ raise ValueError naming them."""
-    config = replace(build_moshi_config(dtype, tensor_parallel_size), **{field: value})
+    """Check that streams that repeat or sizes that differ raise ValueError naming them.
+
+    ``setting`` is the path of the setting in ``MoshiConfig``, such as ``llm_config.vocab_size``.
+    """
+    config = build_moshi_config(torch.float32, tensor_parallel_size)
+    *parent_names, name = setting.split(".")
+    parent = config
+    for parent_name in parent_names:
+        parent = getattr(parent, parent_name)
+    setattr(parent, name, value)
     with pytest.raises(ValueError, match=message):
         build_moshi(config, ProcessGroupCollection.use_mpu_process_groups())
