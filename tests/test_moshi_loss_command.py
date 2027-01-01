@@ -188,10 +188,10 @@ def write_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return checkpoint_dir
 
 
-def run_command(
+def measure_losses(
     checkpoint_dir: Path, shar_dir: Path, output_dir: Path, args: list[str]
 ) -> tuple[ConfigDict, list[ConfigDict]]:
-    """Run the command on the CPU; return ``loss.json`` and the lines of ``windows.jsonl``."""
+    """Measure the losses on the CPU; return ``loss.json`` and the lines of ``windows.jsonl``."""
     main(
         [
             str(checkpoint_dir / "model.safetensors"),
@@ -225,7 +225,7 @@ def test_measures_losses_with_settings(
     average_padding_separately: bool,
 ) -> None:
     """Check that the arguments give the losses of the data steps that they name."""
-    summary, _ = run_command(checkpoint_dir, shar_dir, tmp_path, args)
+    summary, _ = measure_losses(checkpoint_dir, shar_dir, tmp_path, args)
     lm_model = loaders.get_moshi_lm(
         checkpoint_dir / "model.safetensors", LM_CONFIG, dtype=torch.float32
     )
@@ -248,7 +248,7 @@ def test_measures_losses_with_settings(
 
 def test_writes_sums_of_each_window(checkpoint_dir: Path, shar_dir: Path, tmp_path: Path) -> None:
     """Check that the sums of the windows give the mean cross entropies over all the windows."""
-    summary, windows = run_command(checkpoint_dir, shar_dir, tmp_path, KYUTAI_ARGS)
+    summary, windows = measure_losses(checkpoint_dir, shar_dir, tmp_path, KYUTAI_ARGS)
     assert [(window["recording_id"], window["frames"]) for window in windows] == [
         ("recording0", [0, 10]),
         ("recording0", [10, 20]),
@@ -266,4 +266,4 @@ def test_rejects_window_longer_than_context(
 ) -> None:
     """Check that windows that the model cannot read whole raise ValueError."""
     with pytest.raises(ValueError, match="longer than the context of the model, 20"):
-        run_command(checkpoint_dir, shar_dir, tmp_path, ["--max-window-frames=21"])
+        measure_losses(checkpoint_dir, shar_dir, tmp_path, ["--max-window-frames=21"])
