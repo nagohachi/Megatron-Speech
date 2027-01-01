@@ -254,15 +254,28 @@ def test_measures_losses_with_settings(
     assert audio_error <= MAX_RELATIVE_ERROR
 
 
-def test_writes_sums_of_each_window(checkpoint_dir: Path, shar_dir: Path, tmp_path: Path) -> None:
-    """Check that the sums of the windows give the mean cross entropies over all the windows."""
-    summary, windows = measure_losses(checkpoint_dir, shar_dir, tmp_path, KYUTAI_ARGS)
+@pytest.fixture(name="kyutai_result")
+def measure_losses_as_kyutai(
+    checkpoint_dir: Path, shar_dir: Path, tmp_path: Path
+) -> tuple[ConfigDict, list[ConfigDict]]:
+    """Measure the losses with Kyutai's settings; return what ``measure_losses`` returns."""
+    return measure_losses(checkpoint_dir, shar_dir, tmp_path, KYUTAI_ARGS)
+
+
+def test_writes_line_of_each_window(kyutai_result: tuple[ConfigDict, list[ConfigDict]]) -> None:
+    """Check that ``windows.jsonl`` has the recording and the frames of every window."""
+    _, windows = kyutai_result
     assert [(window["recording_id"], window["frames"]) for window in windows] == [
         ("recording0", [0, 10]),
         ("recording0", [10, 20]),
         ("recording0", [20, 23]),
         ("recording1", [0, 9]),
     ]
+
+
+def test_sums_of_windows_give_means(kyutai_result: tuple[ConfigDict, list[ConfigDict]]) -> None:
+    """Check that the sums of the windows give the mean cross entropies over all the windows."""
+    summary, windows = kyutai_result
     for name, num_tokens in summary["num_tokens"].items():
         assert num_tokens == sum(window[name]["num_tokens"] for window in windows), name
         cross_entropy = sum(window[name]["cross_entropy"] for window in windows)
