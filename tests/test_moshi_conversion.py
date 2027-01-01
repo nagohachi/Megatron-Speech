@@ -12,7 +12,6 @@ from safetensors.torch import load_file, save_file
 
 from megatron_speech.conversion.bridge import MappingBridge
 from megatron_speech.conversion.moshi import KyutaiCheckpoint, KyutaiStateSource, MoshiConfigReader
-from megatron_speech.data.aligned_streams import AlignedStreams
 from megatron_speech.models.moshi import build_moshi
 from megatron_speech.models.multi_stream import MultiStreamMimoModel
 from tests.hf_reference import take_rank0_path
@@ -86,22 +85,16 @@ def load_moshi(
     return moshi
 
 
-@pytest.fixture(name="windows")
-def build_windows() -> list[AlignedStreams]:
-    """Build the delayed windows of a random recording."""
-    return build_recording_windows()
-
-
 @pytest.mark.gpu
 @WITH_DTYPES
 def test_loaded_model_gives_moshi_losses(
     moshi: MultiStreamMimoModel,
     reference: LMModel,
-    windows: list[AlignedStreams],
     dtype: torch.dtype,
     tensor_parallel_size: int,
 ) -> None:
     """Check that the model with the loaded weights gives the losses of Kyutai's ``LMModel``."""
+    windows = build_recording_windows()
     with torch.no_grad():
         losses = calc_forward_step_losses(moshi, windows)
         reference_losses = run_reference(reference, windows)
