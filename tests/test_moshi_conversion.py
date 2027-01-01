@@ -1,5 +1,4 @@
 import logging
-import re
 from pathlib import Path
 
 import pytest
@@ -24,6 +23,7 @@ from tests.numerical_error import TOLERANCES, WITH_DTYPES, calc_relative_error
 from tests.small_moshi import (
     AUDIO_CARD,
     AUDIO_STREAM_NAMES,
+    CODEC_WEIGHT_NAME,
     LM_CONFIG,
     NUM_CODEBOOKS,
     build_moshi_config,
@@ -31,17 +31,12 @@ from tests.small_moshi import (
     build_reference_lm_model,
     calc_forward_step_losses,
     run_reference,
+    save_kyutai_checkpoint,
 )
 
 logger = logging.getLogger(__name__)
 
 BRIDGE = MappingBridge(MoshiConfigReader(LM_CONFIG).build_mappings(AUDIO_STREAM_NAMES))
-# Names of the attention weights that LMModel splits over the positions of the depth
-# transformer (one position in the temporal transformer), and that its checkpoints stack.
-SPLIT_ATTENTION_WEIGHT_PATTERN = re.compile(r"(.*\.self_attn\.)(in_projs|out_projs)\.(\d+)\.weight")
-STACKED_ATTENTION_WEIGHT_NAMES = {"in_projs": "in_proj_weight", "out_projs": "out_proj.weight"}
-# A weight of the checkpoint that the model does not hold, as Mimi's in moshiko's directory.
-CODEC_WEIGHT_NAME = "codec.decoder.weight"
 
 
 @pytest.fixture(name="reference")
@@ -51,30 +46,10 @@ def build_reference() -> LMModel:
 
 
 @pytest.fixture(name="kyutai_dir")
-def save_kyutai_checkpoint(reference: LMModel, tmp_path: Path) -> Path:
-    """Save the weights of ``reference`` as Kyutai's released checkpoints lay them out.
-
-    The attention weights of each layer are stacked over its positions, and a codec weight is
-    in a file of its own, as Mimi's is.
-    """
-    stacked_weights: dict[str, list[torch.Tensor]] = {}
-    weights = {}
-    for name, parameter in reference.state_dict().items():
-        match = SPLIT_ATTENTION_WEIGHT_PATTERN.fullmatch(name)
-        if match is None:
-            weights[name] = parameter
-        else:
-            stacked_name = f"{match[1]}{STACKED_ATTENTION_WEIGHT_NAMES[match[2]]}"
-            stacked_weights.setdefault(stacked_name, []).append(parameter)
-    weights.update({name: torch.cat(parts) for name, parts in stacked_weights.items()})
-    kyutai_dir = tmp_path / "kyutai"
-    kyutai_dir.mkdir()
-    save_file(
-        {name: weight.contiguous().cpu() for name, weight in weights.items()},
-        kyutai_dir / "model.safetensors",
-    )
-    save_file({CODEC_WEIGHT_NAME: torch.randn(4, 4)}, kyutai_dir / "codec.safetensors")
-    return kyutai_dir
+def save_reference_checkpoint(reference: LMModel, tmp_path: Path) -> Path:
+    """Save the weights of ``reference`` as a Kyutai checkpoint, with a codec weight."""
+    save_kyutai_checkpoint(reference, tmp_path / "kyutai")
+    return tmp_path / "kyutai"
 
 
 @pytest.fixture(name="moshi")

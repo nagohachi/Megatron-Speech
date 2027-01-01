@@ -32,7 +32,7 @@ megatron:
 
 - `save` のディレクトリに、`save-interval` step ごとと学習の終わりに、`iter_0000500` のようなディレクトリを作って保存する。`save-interval` を書かないと、学習の終わりにだけ保存する。
 - `load` のディレクトリに checkpoint があると、最後に保存した step から学習を再開する。まだないときは、最初から学習する（speech LLM では、Megatron-LM の log に `will start from random` と出るが、`model.hf_checkpoint` の重みから始まる）。`save` と同じディレクトリを書いておけば、同じコマンドで再開できる。
-- `no-save-optim: true` では、optimizer の状態を保存しない。Qwen3-ASR-1.7B の全パラメータの学習では、1 回の保存が 27 GB から 3.8 GB になる。[Hugging Face 形式への書き出し](export.md)にだけ使う checkpoint で指定し、学習の再開に使う checkpoint では指定しない。
+- `no-save-optim: true` では、optimizer の状態を保存しない。Qwen3-ASR-1.7B の全パラメータの学習では、1 回の保存が 27 GB から 3.8 GB になる。[checkpoint の書き出し](export.md)にだけ使う checkpoint で指定し、学習の再開に使う checkpoint では指定しない。
 - 再開するときに `train-iters` や学習率を変えるには、`override-opt-param-scheduler: true` も書く。書かないと、checkpoint の値と違うというエラーになる。
 
 ## speech LLM（`model.type: speech_llm`）

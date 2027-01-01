@@ -38,13 +38,13 @@ CUDA_VISIBLE_DEVICES=0,1 apptainer/run.sh python -m torch.distributed.run --npro
     -m megatron_speech.training.train --config <設定ファイル> megatron.save=<checkpoint の保存先>
 ```
 
-### HF 形式への書き出し
+### checkpoint の書き出し
 
-学習で保存した checkpoint を、Hugging Face（HF）の `transformers` で読める形式に変換する。LoRA を使った学習の checkpoint は、HF の PEFT の adapter になる。詳細は [docs/export.md](docs/export.md) にある。
+学習で保存した checkpoint を、学習を始めたモデルの形式に変換する。speech LLM は Hugging Face（HF）の `transformers` で読める形式（LoRA を使った学習では HF の PEFT の adapter）に、Moshi は Kyutai の moshi で読める形式になる。詳細は [docs/export.md](docs/export.md) にある。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m torch.distributed.run --nproc-per-node 1 \
-    -m megatron_speech.conversion.export <Megatron の checkpoint> <元の HF モデル> <出力先>
+    -m megatron_speech.conversion.export <Megatron の checkpoint> <元のモデル> <出力先>
 ```
 
 ### WER の測定

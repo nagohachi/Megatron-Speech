@@ -55,7 +55,7 @@ CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m torch.distributed.run --nproc-
     Qwen/Qwen3-ASR-1.7B-hf outputs/qwen3_asr_lora_adapter
 ```
 
-出力の内容と、Python での読み込み方は [HF 形式への書き出し](export.md)にある。
+出力の内容と、Python での読み込み方は [checkpoint の書き出し](export.md)にある。
 
 ## 4. WER の測定
 
