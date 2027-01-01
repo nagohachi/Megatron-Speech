@@ -73,23 +73,22 @@ class MultiStreamDataset(PackedRowDataset):
 
         return CutSet(LazyFlattener(LazyMapper(cuts, fn=build_window_cuts)))
 
-    def __getitem__(self, cuts: CutSet) -> PackedMultiStreamBatch:
-        """Read the windows of ``cuts`` and pack their examples into one row.
+    def read_window(self, cut: Cut) -> AlignedStreams:
+        """Return the window of a window cut, delayed and with the initial frame.
 
         The text is made for the part of the recording that is delayed at once: each window, as
         Kyutai's moshi-finetune does, or with ``delay_whole_recording`` the whole recording, as
         J-Moshi does.
         """
+        frames = range(*cut.custom[WINDOW_FIELD])
+        if self.windowing.delay_whole_recording:
+            return self.windowing.take_window(self.reader.read(cut), frames)
+        window = self.reader.read(cut, frames)
+        return self.windowing.take_window(window, range(window.num_frames))
 
-        def read_window(cut: Cut) -> AlignedStreams:
-            """Return the window of ``cut``, delayed and with the initial frame."""
-            frames = range(*cut.custom[WINDOW_FIELD])
-            if self.windowing.delay_whole_recording:
-                return self.windowing.take_window(self.reader.read(cut), frames)
-            window = self.reader.read(cut, frames)
-            return self.windowing.take_window(window, range(window.num_frames))
-
-        examples = [self.example_builder.build(read_window(cut)) for cut in cuts]
+    def __getitem__(self, cuts: CutSet) -> PackedMultiStreamBatch:
+        """Read the windows of ``cuts`` and pack their examples into one row."""
+        examples = [self.example_builder.build(self.read_window(cut)) for cut in cuts]
         return PackedMultiStreamBatch.build(examples, self.pad_to_multiple)
 
     def calc_num_tokens(self, cut: Cut) -> int:
