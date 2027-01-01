@@ -37,11 +37,11 @@ class MoshiConfigReader:
 
     It reads the ``LMModel`` settings of the checkpoint's ``config.json`` and builds the Megatron
     arguments of the temporal transformer, Moshi's LLM that reads one step of text and audio at
-    a time.
+    a time, and the table that converts the checkpoint's weights.
     """
 
     def __init__(self, lm_config: ConfigDict) -> None:
-        """Check that Megatron's GPT can take the temporal transformer of ``lm_config``.
+        """Check that Megatron's GPT can take the temporal transformer, and the sizes of the rest.
 
         Raises
         ------
@@ -51,8 +51,10 @@ class MoshiConfigReader:
             ``positional_embedding`` other than ``rope``, attention that is not causal, a
             ``layer_scale``, repeated keys and values (``kv_repeat``) or a bias in the text
             output (``bias_proj``). Also for a missing or mistyped size: ``dim``,
-            ``num_heads``, ``num_layers``, ``context`` or ``text_card`` that is not an int, a
-            ``hidden_scale`` that is not a number or a ``max_period`` that is not a whole number.
+            ``num_heads``, ``num_layers``, ``context``, ``text_card``, ``n_q``, ``dep_q``,
+            ``card`` or ``depformer_num_heads`` that is not an int, a ``dep_q`` outside 1 to
+            ``n_q``, a ``hidden_scale`` that is not a number or a ``max_period`` that is not a
+            whole number.
         """
         # LMModel's defaults, for the settings that a config may leave out.
         default_values = {"causal": True, "layer_scale": None, "kv_repeat": 1, "bias_proj": False}
@@ -66,10 +68,25 @@ class MoshiConfigReader:
             value = lm_config.get(key, default_values.get(key))
             if value != expected_value:
                 raise ValueError(f"{key} must be {expected_value!r}, got {value!r}")
-        for key in ("dim", "num_heads", "num_layers", "context", "text_card"):
+        integer_keys = (
+            "dim",
+            "num_heads",
+            "num_layers",
+            "context",
+            "text_card",
+            "n_q",
+            "dep_q",
+            "card",
+            "depformer_num_heads",
+        )
+        for key in integer_keys:
             value = lm_config.get(key)
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"{key} must be an int, got {value!r}")
+        if not 1 <= lm_config["dep_q"] <= lm_config["n_q"]:
+            raise ValueError(
+                f"dep_q must be from 1 to n_q={lm_config['n_q']}, got {lm_config['dep_q']}"
+            )
         hidden_scale = lm_config.get("hidden_scale")
         if isinstance(hidden_scale, bool) or not isinstance(hidden_scale, int | float):
             raise ValueError(f"hidden_scale must be a number, got {hidden_scale!r}")

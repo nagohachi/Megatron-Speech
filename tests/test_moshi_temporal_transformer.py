@@ -34,6 +34,11 @@ LM_CONFIG: ConfigDict = {
     "gating": "silu",
     "norm": "rms_norm_f32",
     "positional_embedding": "rope",
+    # Settings of the audio and the depth transformer, which the reader checks too.
+    "n_q": 16,
+    "dep_q": 8,
+    "card": 2048,
+    "depformer_num_heads": 16,
 }
 HEAD_DIM = LM_CONFIG["dim"] // LM_CONFIG["num_heads"]
 # The sequence fills Kyutai's context, the longest one that Megatron's arguments allow.
@@ -267,6 +272,9 @@ def test_ffn_size_matches_moshi(hidden_scale: float) -> None:
         ("context", None),
         ("dim", 64.0),
         ("hidden_scale", "4"),
+        ("card", "2048"),
+        ("dep_q", 0),
+        ("dep_q", 17),
     ],
 )
 def test_rejects_setting_that_megatron_does_not_give(key: str, value: ConfigValue) -> None:
@@ -276,7 +284,20 @@ def test_rejects_setting_that_megatron_does_not_give(key: str, value: ConfigValu
 
 
 @pytest.mark.parametrize(
-    "key", ["dim", "num_heads", "num_layers", "hidden_scale", "max_period", "context", "text_card"]
+    "key",
+    [
+        "dim",
+        "num_heads",
+        "num_layers",
+        "hidden_scale",
+        "max_period",
+        "context",
+        "text_card",
+        "n_q",
+        "dep_q",
+        "card",
+        "depformer_num_heads",
+    ],
 )
 def test_rejects_config_without_size(key: str) -> None:
     """Check that a config without one of the sizes raises ValueError naming it."""
