@@ -8,6 +8,11 @@ from megatron.core.dist_checkpointing.mapping import ShardedStateDict
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.transformer import MegatronModule, TransformerConfig
 
+from megatron_speech.components.decoders.moshi_depth import (
+    MoshiDepthConfig,
+    MoshiDepthDecoder,
+    MoshiDepthDecoderConfig,
+)
 from megatron_speech.components.encoders.qwen3_asr import Qwen3ASREncoder, Qwen3ASREncoderConfig
 from megatron_speech.components.heads.adaln_mlp import AdaLNMLPHead, AdaLNMLPHeadConfig
 from megatron_speech.components.projectors.mlp import MLPProjector, MLPProjectorConfig
@@ -66,6 +71,24 @@ def build_adaln_mlp_head(
     return AdaLNMLPHead(head_config, llm_config, pg_collection)
 
 
+def build_moshi_depth_decoder(
+    llm_config: TransformerConfig, pg_collection: ProcessGroupCollection
+) -> MoshiDepthDecoder:
+    """Build a small Moshi depth decoder of two codebooks."""
+    depth_config = MoshiDepthConfig(
+        hidden_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        ffn_dim=64,
+        num_codebooks=2,
+        input_size=48,
+        vocab_size=7,
+        audio_vocab_size=8,
+    )
+    decoder_config = MoshiDepthDecoderConfig(depth_config, ["semantic", "acoustic"])
+    return MoshiDepthDecoder(decoder_config, llm_config, pg_collection)
+
+
 def build_sharded_state_dict(component: MegatronModule) -> ShardedStateDict:
     """Build the sharded state dict of ``component`` as Megatron's training does."""
     dp_cp_group = parallel_state.get_data_parallel_group(with_context_parallel=True)
@@ -103,7 +126,13 @@ def save_component(component: MegatronModule, tmp_path: Path) -> Path:
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     "build_component",
-    [build_encoder, build_mlp_projector, build_qformer_projector, build_adaln_mlp_head],
+    [
+        build_encoder,
+        build_mlp_projector,
+        build_qformer_projector,
+        build_adaln_mlp_head,
+        build_moshi_depth_decoder,
+    ],
 )
 def test_checkpoint_restores_every_rank(component: MegatronModule, checkpoint_dir: Path) -> None:
     """Check that a Megatron checkpoint gives each rank back its own part of the parameters."""
