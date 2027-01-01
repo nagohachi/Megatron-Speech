@@ -236,6 +236,9 @@ def test_batch_without_audio_gives_zero_gradients(
         ("num_attention_heads", 3),
         ("ffn_dim", 191),
         ("hidden_act", "tanh"),
+        ("input_size", 0),
+        ("vocab_size", 0),
+        ("audio_vocab_size", 0),
     ],
 )
 def test_rejects_invalid_config(field: str, value: int | str) -> None:
