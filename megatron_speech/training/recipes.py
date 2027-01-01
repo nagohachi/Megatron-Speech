@@ -35,7 +35,7 @@ from transformers import AutoConfig, AutoProcessor, Qwen3ASRConfig
 
 from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMelConfig
 from megatron_speech.conversion.bridge import MappingBridge
-from megatron_speech.conversion.moshi import MoshiConfigReader
+from megatron_speech.conversion.moshi import KyutaiCheckpoint, MoshiConfigReader
 from megatron_speech.conversion.peft_adapter import PeftAdapterConverter
 from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
 from megatron_speech.data.dataset import AudioTextDataset, PackedRowDataset
@@ -424,9 +424,11 @@ class SpeechLLMRecipe(PackedRowRecipe):
 
 
 class MoshiRecipe(PackedRowRecipe):
-    """Recipe that trains Moshi, Kyutai's model of speech and text, from random weights.
+    """Recipe that trains Moshi, Kyutai's model of speech and text.
 
     - Shape: the ``LMModel`` settings of a Kyutai checkpoint in ``model.lm_config``.
+    - Weights: those of the Kyutai checkpoint in ``model.kyutai_checkpoint``, or random ones
+      without it.
     - Data: lhotse Shar shards of two-channel dialogues with the codec output. ``MoshiDataConfig``
       turns their windows into examples, and ``PackedRowDatasetsProvider`` packs them into rows.
     """
@@ -455,14 +457,17 @@ class MoshiRecipe(PackedRowRecipe):
         ValueError
             When ``model`` has an unknown setting, when ``model.lm_config`` is not a mapping or
             ``MoshiConfigReader`` rejects it, when a loss weight is not a number, when
-            ``MoshiDataConfig`` or ``SharDataConfig`` rejects a setting of ``data``, or when a
+            ``model.kyutai_checkpoint`` is not a directory or its ``config.json`` has other
+            ``LMModel`` settings than ``model.lm_config``, when ``MoshiDataConfig`` or
+            ``SharDataConfig`` rejects a setting of ``data``, or when a
             window of ``data.windows.max_frames`` is longer than ``model.lm_config.context``.
         """
 
         def check_model_section() -> None:
             """Raise ValueError for an unknown setting of ``model``, or one of the wrong type."""
             unknown_keys = sorted(
-                set(model_section) - {"type", "lm_config", *self.LOSS_WEIGHT_DEFAULTS}
+                set(model_section)
+                - {"type", "lm_config", "kyutai_checkpoint", *self.LOSS_WEIGHT_DEFAULTS}
             )
             if unknown_keys:
                 raise ValueError(f"model of type 'moshi' has no settings {unknown_keys}")
@@ -475,6 +480,28 @@ class MoshiRecipe(PackedRowRecipe):
                 value = model_section[key]
                 if isinstance(value, bool) or not isinstance(value, int | float):
                     raise ValueError(f"model.{key} must be a number, got {value!r}")
+
+        def check_kyutai_checkpoint() -> None:
+            """Raise ValueError if ``model.kyutai_checkpoint`` does not fit ``model.lm_config``."""
+            if not isinstance(self.kyutai_checkpoint, Path) or not self.kyutai_checkpoint.is_dir():
+                raise ValueError(
+                    "model.kyutai_checkpoint must be the directory of a Kyutai checkpoint, got "
+                    f"{model_section['kyutai_checkpoint']!r}"
+                )
+            checkpoint_lm_config = KyutaiCheckpoint.read_lm_config(self.kyutai_checkpoint)
+            if checkpoint_lm_config is None:
+                return
+            lm_config = model_section["lm_config"]
+            mismatched_keys = sorted(
+                key
+                for key in checkpoint_lm_config.keys() | lm_config.keys()
+                if checkpoint_lm_config.get(key) != lm_config.get(key)
+            )
+            if mismatched_keys:
+                raise ValueError(
+                    f"model.lm_config differs from the config.json of model.kyutai_checkpoint="
+                    f"{self.kyutai_checkpoint} in {mismatched_keys}"
+                )
 
         def check_window_length() -> None:
             """Raise ValueError for a window longer than the steps that Moshi attends to."""
@@ -493,6 +520,12 @@ class MoshiRecipe(PackedRowRecipe):
         super().__init__(cfg)
         model_section = cfg["model"]
         check_model_section()
+        kyutai_checkpoint = model_section.get("kyutai_checkpoint")
+        self.kyutai_checkpoint = (
+            Path(kyutai_checkpoint) if isinstance(kyutai_checkpoint, str) else kyutai_checkpoint
+        )
+        if self.kyutai_checkpoint is not None:
+            check_kyutai_checkpoint()
         self.config_reader = MoshiConfigReader(model_section["lm_config"])
         self.loss_weights = {
             key: model_section.get(key, default)
@@ -540,15 +573,26 @@ class MoshiRecipe(PackedRowRecipe):
         }
 
     def build_model_config(self, args: Namespace) -> ModelConfig:
-        """Build the config of Moshi, whose tables are padded to ``make-vocab-size-divisible-by``.
+        """Build the config of Moshi, with the hook that loads ``model.kyutai_checkpoint``.
 
-        The text vocabulary is padded further, to that multiple times the tensor parallel size.
+        The tables are padded to ``make-vocab-size-divisible-by``, and the text vocabulary
+        further, to that multiple times the tensor parallel size.
         """
-        return self.config_reader.build_moshi_config(
+        model_config = self.config_reader.build_moshi_config(
             gpt_config_from_args(args, vocab_size_from_tokenizer=False),
             make_vocab_size_divisible_by=args.make_vocab_size_divisible_by,
             **self.loss_weights,
         )
+        if self.kyutai_checkpoint is not None:
+            model_config.pre_wrap_hooks.append(
+                partial(
+                    MappingBridge(
+                        self.config_reader.build_mappings(model_config.stream_names)
+                    ).load_weights_hf_to_megatron,
+                    KyutaiCheckpoint(self.kyutai_checkpoint, model_config.lm_config["dep_q"]),
+                )
+            )
+        return model_config
 
     def build_dataset(self, pad_to_multiple: int) -> MultiStreamDataset:
         """Build the dataset of the windows of the dialogues, with the streams of the model."""

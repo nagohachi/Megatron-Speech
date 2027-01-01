@@ -19,6 +19,8 @@ from megatron.core import dist_checkpointing, parallel_state
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.training.arguments import parse_args, validate_args
 from megatron.training.models.base import ModelConfig
+from moshi.models import LMModel
+from safetensors.torch import load_file
 
 from megatron_speech.data.codec_shar import CODEC_FIELD
 from megatron_speech.data.provider import PackedRowDatasetsProvider
@@ -29,7 +31,13 @@ from megatron_speech.training.multi_stream_step import MultiStreamForwardStep
 from megatron_speech.training.recipes import MoshiRecipe, build_megatron_argv
 from tests.numerical_error import TOLERANCES, WITH_DTYPES
 from tests.one_process import WITH_ONE_PROCESS
-from tests.small_moshi import AUDIO_CARD, LM_CONFIG, MAX_WINDOW_FRAMES, NUM_CODEBOOKS
+from tests.small_moshi import (
+    AUDIO_CARD,
+    LM_CONFIG,
+    MAX_WINDOW_FRAMES,
+    NUM_CODEBOOKS,
+    save_kyutai_checkpoint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -291,6 +299,54 @@ def test_checkpoint_holds_kyutai_settings(first_step: FirstStep, run_config: Con
     model_config = ModelConfig.from_dict(yaml.safe_load(run_config_path.read_text())["model"])
     assert isinstance(model_config, MoshiConfig)
     assert model_config.lm_config == run_config["model"]["lm_config"]
+
+
+@pytest.fixture(name="kyutai_dir", scope="module")
+def save_initial_kyutai_checkpoint(
+    run_config: ConfigDict, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """Save a Kyutai checkpoint of the model of the run config, with random weights."""
+    torch.manual_seed(0)
+    reference = LMModel(**run_config["model"]["lm_config"])
+    with torch.no_grad():
+        for name, parameter in reference.named_parameters():
+            # The RMSNorms start at ones, which would not show a norm loaded into another place.
+            if name.endswith("alpha"):
+                parameter.uniform_(0.5, 1.5)
+    kyutai_dir = tmp_path_factory.mktemp("initial") / "kyutai"
+    save_kyutai_checkpoint(reference, kyutai_dir)
+    return kyutai_dir
+
+
+def test_training_starts_from_kyutai_weights(
+    train_moshi: Callable[..., str], kyutai_dir: Path, tmp_path: Path
+) -> None:
+    """Check that a TP=2 step with a learning rate of 0 keeps the weights of the Kyutai checkpoint.
+
+    The checkpoint of the step is written back in Kyutai's format with the export command.
+    """
+    if torch.cuda.device_count() < 2:
+        pytest.skip("needs a GPU for each tensor parallel rank")
+    train_moshi(
+        f"model.kyutai_checkpoint={kyutai_dir}",
+        "megatron.train-iters=1",
+        "megatron.lr=0.0",
+        f"megatron.save={tmp_path / 'megatron'}",
+        tensor_parallel_size=2,
+    )
+    command = [sys.executable, "-m", "torch.distributed.run", "--standalone"]
+    command += ["--nproc-per-node", "1", "-m", "megatron_speech.conversion.export"]
+    command += [tmp_path / "megatron" / "iter_0000001", kyutai_dir, tmp_path / "exported"]
+    subprocess.run(command, check=True)
+    exported_weights = load_file(tmp_path / "exported" / "model.safetensors")
+    initial_weights = load_file(kyutai_dir / "model.safetensors")
+    assert exported_weights.keys() == initial_weights.keys()
+    changed_names = [
+        name
+        for name, weight in initial_weights.items()
+        if not torch.equal(exported_weights[name], weight)
+    ]
+    assert not changed_names
 
 
 def test_training_lowers_loss(train_moshi: Callable[..., str]) -> None:

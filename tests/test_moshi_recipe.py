@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from megatron_speech.training.config import ConfigDict, RunConfigLoader
@@ -32,6 +35,10 @@ def test_gives_row_length_to_megatron() -> None:
         ({"model": {"lm_config": "moshiko"}}, "model.lm_config must be a mapping"),
         ({"model": {"lm_config": {"dep_q": 0}}}, "dep_q must be from 1"),
         ({"model": {"text_loss_weight": "1"}}, "model.text_loss_weight must be a number, got '1'"),
+        (
+            {"model": {"kyutai_checkpoint": "missing"}},
+            "model.kyutai_checkpoint must be the directory of a Kyutai checkpoint, got 'missing'",
+        ),
         ({"data": {"moshi_channel": 2}}, "moshi_channel must be 0 or 1"),
         ({"data": {"language": "English"}}, r"data has no settings \['language'\]"),
         (
@@ -55,3 +62,38 @@ def test_rejects_loss_over_tokens() -> None:
     )
     with pytest.raises(ValueError, match=r"megatron\.calculate-per-token-loss must be False"):
         MoshiRecipe(run_config).build_megatron_arg_dict()
+
+
+@pytest.mark.parametrize(
+    ("checkpoint_config", "message"),
+    [
+        ({**LM_CONFIG, "num_layers": LM_CONFIG["num_layers"] + 1}, r"in \['num_layers'\]"),
+        ({**LM_CONFIG, "conditioners": {}}, r"in \['conditioners'\]"),
+    ],
+)
+def test_rejects_kyutai_checkpoint_of_other_settings(
+    checkpoint_config: ConfigDict, message: str, tmp_path: Path
+) -> None:
+    """Check that a Kyutai checkpoint with other LMModel settings raises ValueError naming them.
+
+    Of the checkpoint's ``config.json``, the file names that moshi reads are not compared.
+    """
+    (tmp_path / "config.json").write_text(
+        json.dumps({**checkpoint_config, "moshi_name": "model.safetensors"})
+    )
+    run_config = RunConfigLoader.merge_dicts(
+        RUN_CONFIG, {"model": {"kyutai_checkpoint": str(tmp_path)}}
+    )
+    with pytest.raises(ValueError, match=rf"differs from the config\.json .*{message}"):
+        MoshiRecipe(run_config)
+
+
+def test_takes_kyutai_checkpoint_of_same_settings(tmp_path: Path) -> None:
+    """Check that a ``config.json`` with the file names besides ``lm_config`` is accepted."""
+    (tmp_path / "config.json").write_text(
+        json.dumps({**LM_CONFIG, "moshi_name": "model.safetensors", "lm_gen_config": {}})
+    )
+    run_config = RunConfigLoader.merge_dicts(
+        RUN_CONFIG, {"model": {"kyutai_checkpoint": str(tmp_path)}}
+    )
+    assert MoshiRecipe(run_config).kyutai_checkpoint == tmp_path
