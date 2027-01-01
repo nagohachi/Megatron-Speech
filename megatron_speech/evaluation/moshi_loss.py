@@ -9,8 +9,19 @@ from megatron_speech.data.multi_stream import TEXT_STREAM_NAME, MultiStreamExamp
 
 
 @dataclass(frozen=True)
-class CrossEntropySum:
-    """Cross entropies of some target tokens, summed so that the sums of windows can be added.
+class WindowSums:
+    """Base class of the sums over the targets of a window, which are added over the windows."""
+
+    def __add__(self, other: Self) -> Self:
+        """Return the sums over the targets of both, field by field."""
+        return type(self)(
+            *(getattr(self, field.name) + getattr(other, field.name) for field in fields(self))
+        )
+
+
+@dataclass(frozen=True)
+class CrossEntropySum(WindowSums):
+    """Cross entropies of some target tokens, summed.
 
     - ``cross_entropy``: sum of the cross entropies, without the weights.
     - ``weighted_cross_entropy``: sum of the cross entropies times the weights of the tokens.
@@ -23,15 +34,9 @@ class CrossEntropySum:
     weight: float
     num_tokens: int
 
-    def __add__(self, other: Self) -> Self:
-        """Return the sum over the tokens of both."""
-        return type(self)(
-            *(getattr(self, field.name) + getattr(other, field.name) for field in fields(self))
-        )
-
 
 @dataclass(frozen=True)
-class MoshiCrossEntropySums:
+class MoshiCrossEntropySums(WindowSums):
     """Cross entropies of Moshi's targets in one window or more, by the kind of the target.
 
     - ``text_padding``: PAD, the text token of the frames without a word.
@@ -46,12 +51,6 @@ class MoshiCrossEntropySums:
     text_words: CrossEntropySum
     first_codebook: CrossEntropySum
     other_codebooks: CrossEntropySum
-
-    def __add__(self, other: Self) -> Self:
-        """Return the sums over the targets of both, such as those of two windows."""
-        return type(self)(
-            *(getattr(self, field.name) + getattr(other, field.name) for field in fields(self))
-        )
 
 
 @dataclass(frozen=True)
