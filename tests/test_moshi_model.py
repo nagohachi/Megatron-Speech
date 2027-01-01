@@ -345,9 +345,15 @@ def build_windows() -> list[AlignedStreams]:
 def run_reference(reference: LMModel, windows: list[AlignedStreams]) -> ReferenceLosses:
     """Run Kyutai's ``LMModel`` on each window and take the losses over all the windows.
 
-    The text loss is the mean of the cross entropies weighted by the example's loss mask, as in
-    Kyutai's moshi-finetune, and the audio loss the mean with the weight of the first codebook.
     The windows are delayed already, so the forward of ``LMModel``, which delays, is not used.
+
+    Returns
+    -------
+    ReferenceLosses
+        ``text_loss``: mean of the text cross entropies over the targets of all the windows,
+        weighted by the example's loss mask (0.5 for PAD and EPAD), as in Kyutai's
+        moshi-finetune. ``audio_loss``: mean of the cross entropies of Moshi's codebooks over
+        their targets, with a weight of ``FIRST_CODEBOOK_WEIGHT`` for the first codebook.
     """
     text_sums = []
     audio_sums = []
@@ -391,7 +397,13 @@ def calc_forward_step_losses(
 ) -> dict[str, torch.Tensor]:
     """Run the forward step of training on the packed windows, and return its losses.
 
-    The total loss keeps its graph; the text and audio losses are the reported, detached ones.
+    Returns
+    -------
+    dict[str, torch.Tensor]
+        ``"text loss"`` and ``"audio loss"``: the losses that the forward step reports, detached,
+        defined as those of ``run_reference``. ``"total loss"``: the loss that the training
+        backpropagates, ``TEXT_LOSS_WEIGHT`` times the text loss plus ``AUDIO_LOSS_WEIGHT`` times
+        the audio loss, with its graph.
     """
     batch = PackedMultiStreamBatch.build(
         [EXAMPLE_BUILDER.build(window) for window in windows], pad_to_multiple=1
