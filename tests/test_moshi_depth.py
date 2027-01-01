@@ -43,7 +43,8 @@ FIRST_CODEBOOK_WEIGHT_MULTIPLIER = 100.0
 ABSENT_CODEBOOK = 2
 NUM_FRAMES = 32
 # Over 30 seeds, the largest bf16 gradient error is 2.1e-02 (an MLP weight of layer 1, TP=2), and
-# 1.75e-02 with the reference RMSNorm scales at ones.
+# 1.75e-02 with the reference RMSNorm scales at ones; through the decoder, 2.67e-02 (an MLP weight
+# of the depth transformer, TP=1).
 GRADIENT_TOLERANCES = {**TOLERANCES, torch.bfloat16: 3e-2}
 
 
@@ -552,7 +553,7 @@ def test_decoder_gradients_match_moshi(
     logger.info(
         "%s: decoder gradient max relative error %.2e (%s)", dtype, errors[worst_name], worst_name
     )
-    assert errors[worst_name] < TOLERANCES[dtype]
+    assert errors[worst_name] < GRADIENT_TOLERANCES[dtype]
 
 
 @pytest.mark.parametrize("dtype", [torch.float32], ids=str)
