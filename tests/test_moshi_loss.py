@@ -180,6 +180,11 @@ def calc_mean_as_kyutai(
         ``[window, stream, frame]`` bool, False where there is no target.
     weights
         ``[window, stream, frame]`` weights of the targets, read only where ``mask`` is True.
+
+    Returns
+    -------
+    float
+        Sum of the weighted cross entropies of the targets, divided by the sum of their weights.
     """
     weights = (weights * mask).flatten()
     targets = targets.where(mask, 0).flatten()
@@ -214,6 +219,13 @@ def run_kyutai_training_code(lm_model: LMModel, codes: torch.Tensor) -> MoshiLos
     codes
         ``[window, stream, frame]`` tokens before the delay, with -1 after the end of a window
         that is shorter than the others.
+
+    Returns
+    -------
+    MoshiLosses
+        The text loss and the audio loss, each the weighted mean over the targets of all the
+        windows. PAD and EPAD have ``PADDING_WEIGHT``, the first codebook has
+        ``FIRST_CODEBOOK_WEIGHT``, and the other targets have 1.
     """
     with torch.no_grad():
         output = lm_model(codes)
@@ -259,6 +271,13 @@ def run_jmoshi_training_code(lm_model: LMModel, windows: list[torch.Tensor]) -> 
     windows
         ``[stream, frame]`` tokens of each window of the recording, as
         ``split_windows_as_jmoshi`` returns them.
+
+    Returns
+    -------
+    MoshiLosses
+        The text loss, which is the mean over the targets other than PAD plus ``PADDING_WEIGHT``
+        times the mean over PAD, and the audio loss, which is the weighted mean with
+        ``FIRST_CODEBOOK_WEIGHT`` for the first codebook and 1 for the others.
     """
     labels = [window.clone() for window in windows]
     for label in labels:
