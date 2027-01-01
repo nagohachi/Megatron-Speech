@@ -8,21 +8,17 @@ from typing import Self
 import torch
 from lhotse import CutSet
 from moshi.models import LMModel, loaders
-from sentencepiece import SentencePieceProcessor
 
-from megatron_speech.data.aligned_streams import (
-    AlignedStreams,
-    RecordingWindowing,
-    StreamDelay,
-    StreamDelayer,
-    WindowSplitter,
-)
+from megatron_speech.data.aligned_streams import AlignedStreams
 from megatron_speech.data.codec_shar import CODEC_FIELD
+from megatron_speech.data.moshi import (
+    MoshiDataConfig,
+    MoshiStreamConfig,
+    MoshiTextStreamConfig,
+    MoshiWindowConfig,
+)
 from megatron_speech.data.multi_stream import TEXT_STREAM_NAME, MultiStreamExampleBuilder
 from megatron_speech.data.multi_stream_dataset import WINDOW_FIELD, MultiStreamDataset
-from megatron_speech.data.recording_streams import RecordingStreamsReader
-from megatron_speech.data.text_stream import TextStreamBuilder
-from megatron_speech.data.transcript_tokenizers import JoinedWordTokenizer, SeparateWordTokenizer
 
 logger = logging.getLogger(__name__)
 
@@ -334,62 +330,27 @@ def main(argv: list[str] | None = None) -> None:
             )
         return lm_model
 
-    def build_stream_delays(lm_model: LMModel) -> dict[str, StreamDelay]:
-        """Build the delay of the text and of each codebook, in the order that the model reads."""
-        names = [
-            TEXT_STREAM_NAME,
-            *(f"moshi_{codebook}" for codebook in range(lm_model.n_q // 2)),
-            *(f"user_{codebook}" for codebook in range(lm_model.n_q // 2)),
-        ]
-        audio_token_id = lm_model.initial_token_id
-        initial_values = [lm_model.text_initial_token_id] + [audio_token_id] * lm_model.n_q
-        padding_values = [lm_model.text_padding_token_id] + [audio_token_id] * lm_model.n_q
-        stream_delays = map(StreamDelay, lm_model.delays, initial_values, padding_values)
-        return dict(zip(names, stream_delays, strict=True))
-
-    def build_reader(lm_model: LMModel) -> RecordingStreamsReader:
-        """Build the reader of the recordings with the settings of the text stream."""
-        tokenizer = SentencePieceProcessor(model_file=str(loaders.hf_get(args.text_tokenizer)))
-        return RecordingStreamsReader(
-            ["moshi", "user"] if args.moshi_channel == 0 else ["user", "moshi"],
-            split_codebooks=True,
-            text_channel=args.moshi_channel,
-            text_stream_builder=TextStreamBuilder(
-                loaders.FRAME_RATE,
-                padding_id=lm_model.text_padding_token_id,
-                end_of_padding_id=lm_model.end_of_text_padding_id,
+    def build_data_config() -> MoshiDataConfig:
+        """Build the settings of the text stream, the windows and the weights of the text."""
+        return MoshiDataConfig(
+            loaders.hf_get(args.text_tokenizer),
+            args.moshi_channel,
+            MoshiTextStreamConfig(
                 keep_and_shift=args.keep_and_shift,
                 divide_by_frame_duration=args.divide_by_frame_duration,
                 fill_first_padding_frame=args.fill_first_padding_frame,
+                join_words=args.join_words,
+                space_between_words=args.space_between_words,
+                drop_words_without_duration=not args.keep_words_without_duration,
             ),
-            transcript_tokenizer=(
-                JoinedWordTokenizer(tokenizer, args.space_between_words)
-                if args.join_words
-                else SeparateWordTokenizer(tokenizer)
-            ),
-            drop_words_without_duration=not args.keep_words_without_duration,
-        )
-
-    def build_dataset(
-        lm_model: LMModel, stream_delays: dict[str, StreamDelay], predicted_stream_names: list[str]
-    ) -> MultiStreamDataset:
-        """Build the dataset that reads the windows, with the settings of the windows."""
-        return MultiStreamDataset(
-            build_reader(lm_model),
-            RecordingWindowing(
-                WindowSplitter(args.max_window_frames, args.split_evenly, args.min_window_frames),
-                # J-Moshi lengthens the recording by the delay; Kyutai keeps the length of a window.
-                StreamDelayer(stream_delays, keep_length=not args.delay_whole_recording),
+            MoshiWindowConfig(
+                args.max_window_frames,
+                args.min_window_frames,
+                args.split_evenly,
                 args.delay_whole_recording,
             ),
-            MultiStreamExampleBuilder(
-                predicted_stream_names,
-                {
-                    lm_model.text_padding_token_id: args.padding_weight,
-                    lm_model.end_of_text_padding_id: args.end_of_padding_weight,
-                },
-            ),
-            pad_to_multiple=1,
+            args.padding_weight,
+            args.end_of_padding_weight,
         )
 
     def measure_windows(
@@ -449,13 +410,14 @@ def main(argv: list[str] | None = None) -> None:
         )
 
     lm_model = load_lm_model()
-    stream_delays = build_stream_delays(lm_model)
-    audio_stream_names = [name for name in stream_delays if name != TEXT_STREAM_NAME]
-    dataset = build_dataset(lm_model, stream_delays, audio_stream_names[: lm_model.dep_q])
+    stream_config = MoshiStreamConfig(
+        **{field.name: getattr(lm_model, field.name) for field in fields(MoshiStreamConfig)}
+    )
+    dataset = build_data_config().build_dataset(stream_config, pad_to_multiple=1)
     calculator = MoshiLossCalculator(
         lm_model,
         dataset.example_builder,
-        audio_stream_names,
+        stream_config.audio_stream_names,
         args.first_codebook_weight,
         args.average_padding_separately,
     )
