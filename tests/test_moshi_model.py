@@ -186,8 +186,8 @@ def build_moshi_config(dtype: torch.dtype, tensor_parallel_size: int) -> MoshiCo
     )
 
 
-def list_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    """List the part of each reference tensor that this rank holds, by the names of Moshi.
+def calc_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Calculate the part of each reference tensor that this rank holds, by the names of Moshi.
 
     Parameters
     ----------
@@ -295,7 +295,7 @@ def build_moshi_with_reference_weights(
         ProcessGroupCollection.use_mpu_process_groups(),
     ).cuda()
     parameters = dict(moshi.named_parameters())
-    shards = list_reference_shards(dict(reference.named_parameters()))
+    shards = calc_reference_shards(dict(reference.named_parameters()))
     assert parameters.keys() == shards.keys()
     with torch.no_grad():
         for name, shard in shards.items():
@@ -438,7 +438,7 @@ def test_gradients_match_moshi(
     reference_grads = {name: param.grad for name, param in reference.named_parameters()}
     errors = {
         name: calc_relative_error(parameters[name].grad, expected_grad)
-        for name, expected_grad in list_reference_shards(reference_grads).items()
+        for name, expected_grad in calc_reference_shards(reference_grads).items()
     }
     name, error = max(errors.items(), key=lambda item: item[1])
     logger.info(
