@@ -199,14 +199,14 @@ def run_kyutai_training_code(lm_model: LMModel, codes: torch.Tensor) -> MoshiLos
     """
     with torch.no_grad():
         output = lm_model(codes)
-    text, audio = codes[:, :1], codes[:, 1 : NUM_CODEBOOKS + 1]
-    text_weights = torch.ones(text.shape)
-    text_weights[(text == PAD) | (text == EPAD)] = PADDING_WEIGHT
-    audio_weights = torch.ones(audio.shape)
+    text_targets, audio_targets = codes[:, :1], codes[:, 1 : NUM_CODEBOOKS + 1]
+    text_weights = torch.ones(text_targets.shape)
+    text_weights[(text_targets == PAD) | (text_targets == EPAD)] = PADDING_WEIGHT
+    audio_weights = torch.ones(audio_targets.shape)
     audio_weights[:, 0] = FIRST_CODEBOOK_WEIGHT
     return MoshiLosses(
-        calc_mean_as_kyutai(output.text_logits, text, output.text_mask, text_weights),
-        calc_mean_as_kyutai(output.logits, audio, output.mask, audio_weights),
+        calc_mean_as_kyutai(output.text_logits, text_targets, output.text_mask, text_weights),
+        calc_mean_as_kyutai(output.logits, audio_targets, output.mask, audio_weights),
     )
 
 
@@ -253,17 +253,17 @@ def run_jmoshi_training_code(lm_model: LMModel, windows: list[torch.Tensor]) -> 
             reduction="none",
         ).view(stream_targets.shape)
 
-    text = targets[:, 0]
-    text_losses = calc_cross_entropies(text_logits[:, 0, :-1], text)
+    text_targets = targets[:, 0]
+    text_losses = calc_cross_entropies(text_logits[:, 0, :-1], text_targets)
     text_loss = 0.0
-    if (word_target_mask := (text != PAD) & (text != -1)).any():
+    if (word_target_mask := (text_targets != PAD) & (text_targets != -1)).any():
         text_loss += text_losses[word_target_mask].mean().item()
-    if (text == PAD).any():
-        text_loss += text_losses[text == PAD].mean().item() * PADDING_WEIGHT
-    audio = targets[:, 1 : NUM_CODEBOOKS + 1]
-    audio_losses = calc_cross_entropies(audio_logits, audio)
-    semantic_losses = audio_losses[:, 0][audio[:, 0] != -1]
-    acoustic_losses = audio_losses[:, 1:][audio[:, 1:] != -1]
+    if (text_targets == PAD).any():
+        text_loss += text_losses[text_targets == PAD].mean().item() * PADDING_WEIGHT
+    audio_targets = targets[:, 1 : NUM_CODEBOOKS + 1]
+    audio_losses = calc_cross_entropies(audio_logits, audio_targets)
+    semantic_losses = audio_losses[:, 0][audio_targets[:, 0] != -1]
+    acoustic_losses = audio_losses[:, 1:][audio_targets[:, 1:] != -1]
     audio_weight = len(semantic_losses) * FIRST_CODEBOOK_WEIGHT + len(acoustic_losses)
     audio_loss = semantic_losses.sum() * FIRST_CODEBOOK_WEIGHT + acoustic_losses.sum()
     return MoshiLosses(text_loss, audio_loss.item() / audio_weight)
