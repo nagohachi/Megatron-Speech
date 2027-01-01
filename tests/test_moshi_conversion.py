@@ -26,6 +26,7 @@ from tests.small_moshi import (
     AUDIO_STREAM_NAMES,
     LM_CONFIG,
     NUM_CODEBOOKS,
+    STREAM_CONFIG,
     build_moshi_config,
     build_recording_windows,
     build_reference_lm_model,
@@ -102,8 +103,8 @@ def test_loaded_model_gives_moshi_losses(
     """Check that the model with the loaded weights gives the losses of Kyutai's ``LMModel``."""
     windows = build_recording_windows()
     with torch.no_grad():
-        losses = calc_forward_step_losses(moshi, windows)
-        reference_losses = run_reference(reference, windows)
+        losses = calc_forward_step_losses(moshi, windows, STREAM_CONFIG)
+        reference_losses = run_reference(reference, windows, STREAM_CONFIG)
     errors = {
         "text loss": calc_relative_error(losses["text loss"], reference_losses.text_loss),
         "audio loss": calc_relative_error(losses["audio loss"], reference_losses.audio_loss),
