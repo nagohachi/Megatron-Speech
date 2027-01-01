@@ -413,7 +413,14 @@ class KyutaiStateSource(StateSource):
         """
 
         def stack_split_weights() -> Iterator[tuple[str, torch.Tensor]]:
-            """Yield the weights, each stacked one once all its positions have come."""
+            """Yield the weights, each stacked one once all its positions have come.
+
+            Raises
+            ------
+            ValueError
+                If a split weight is at a position that the weights do not stack, or if a
+                stacked weight lacks some positions when ``generator`` ends.
+            """
             positions_by_name: dict[str, dict[int, torch.Tensor]] = {}
             for name, tensor in generator:
                 match = SPLIT_WEIGHT_PATTERN.fullmatch(name)
@@ -421,11 +428,25 @@ class KyutaiStateSource(StateSource):
                     yield name, tensor
                     continue
                 stacked_name = f"{match[1]}{STACKED_WEIGHT_NAMES[match[2]]}"
+                position = int(match[3])
+                if position >= self.num_codebooks:
+                    raise ValueError(
+                        f"{name} is at position {position}, but the weights stack "
+                        f"{self.num_codebooks} positions"
+                    )
                 positions = positions_by_name.setdefault(stacked_name, {})
-                positions[int(match[3])] = tensor
+                positions[position] = tensor
                 if len(positions) == self.num_codebooks:
                     yield stacked_name, torch.cat([positions[p] for p in range(self.num_codebooks)])
                     del positions_by_name[stacked_name]
+            if positions_by_name:
+                received_positions = {
+                    name: sorted(positions) for name, positions in positions_by_name.items()
+                }
+                raise ValueError(
+                    f"stacked weights lack some of their {self.num_codebooks} positions; got "
+                    f"only the positions {received_positions}"
+                )
 
         return self.source.save_generator(stack_split_weights(), output_path)
 

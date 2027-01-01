@@ -4,13 +4,14 @@ from pathlib import Path
 
 import pytest
 import torch
+from megatron.bridge.models.hf_pretrained.state import SafeTensorsStateSource
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
 from moshi.models import LMModel
 from safetensors.torch import load_file, save_file
 
 from megatron_speech.conversion.bridge import MappingBridge
-from megatron_speech.conversion.moshi import KyutaiCheckpoint, MoshiConfigReader
+from megatron_speech.conversion.moshi import KyutaiCheckpoint, KyutaiStateSource, MoshiConfigReader
 from megatron_speech.data.aligned_streams import AlignedStreams
 from megatron_speech.models.moshi import build_moshi
 from megatron_speech.models.multi_stream import MultiStreamMimoModel
@@ -153,3 +154,21 @@ def test_rejects_stream_names_of_another_count() -> None:
     """Check that stream names that are not ``n_q`` raise ValueError naming the setting."""
     with pytest.raises(ValueError, match="n_q"):
         MoshiConfigReader(LM_CONFIG).build_mappings(AUDIO_STREAM_NAMES[:-1])
+
+
+@pytest.mark.parametrize(
+    ("positions", "message"), [([0], "lack some"), ([0, 1, 2], "at position 2")]
+)
+def test_rejects_weights_at_other_positions(
+    tmp_path: Path, positions: list[int], message: str
+) -> None:
+    """Check that saving raises ValueError for split weights that do not fill two positions."""
+    stacked_name = "depformer.layers.0.self_attn.out_proj.weight"
+    save_file({stacked_name: torch.zeros(4, 2)}, tmp_path / "model.safetensors")
+    source = KyutaiStateSource(SafeTensorsStateSource(tmp_path), num_codebooks=2)
+    split_weights = [
+        (f"depformer.layers.0.self_attn.out_projs.{position}.weight", torch.zeros(2, 2))
+        for position in positions
+    ]
+    with pytest.raises(ValueError, match=message):
+        source.save_generator(split_weights, tmp_path / "saved")
