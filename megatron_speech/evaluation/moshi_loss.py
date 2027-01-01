@@ -315,7 +315,26 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f"shar_dir has no Shar shards: {args.shar_dir}")
         return args
 
-    def build_stream_delays() -> dict[str, StreamDelay]:
+    args = parse_args()
+    logging.basicConfig(level=logging.INFO)
+
+    def load_lm_model() -> LMModel:
+        """Load the checkpoint and check that it can read the windows whole."""
+        lm_model = loaders.get_moshi_lm(
+            loaders.hf_get(args.checkpoint),
+            json.loads(args.lm_config.read_text()) if args.lm_config is not None else None,
+            device=args.device,
+            dtype=getattr(torch, args.dtype),
+        )
+        # A window gives as many positions as its frames, before the initial frame is added.
+        if lm_model.context is not None and args.max_window_frames > lm_model.context:
+            raise ValueError(
+                f"--max-window-frames {args.max_window_frames} is longer than the context of the "
+                f"model, {lm_model.context}"
+            )
+        return lm_model
+
+    def build_stream_delays(lm_model: LMModel) -> dict[str, StreamDelay]:
         """Build the delay of the text and of each codebook, in the order that the model reads."""
         names = [
             TEXT_STREAM_NAME,
@@ -328,7 +347,7 @@ def main(argv: list[str] | None = None) -> None:
         stream_delays = map(StreamDelay, lm_model.delays, initial_values, padding_values)
         return dict(zip(names, stream_delays, strict=True))
 
-    def build_reader() -> RecordingStreamsReader:
+    def build_reader(lm_model: LMModel) -> RecordingStreamsReader:
         """Build the reader of the recordings with the settings of the text stream."""
         tokenizer = SentencePieceProcessor(model_file=str(loaders.hf_get(args.text_tokenizer)))
         return RecordingStreamsReader(
@@ -351,7 +370,31 @@ def main(argv: list[str] | None = None) -> None:
             drop_words_without_duration=not args.keep_words_without_duration,
         )
 
-    def measure_windows() -> list[MoshiCrossEntropySums]:
+    def build_dataset(
+        lm_model: LMModel, stream_delays: dict[str, StreamDelay], predicted_stream_names: list[str]
+    ) -> MultiStreamDataset:
+        """Build the dataset that reads the windows, with the settings of the windows."""
+        return MultiStreamDataset(
+            build_reader(lm_model),
+            RecordingWindowing(
+                WindowSplitter(args.max_window_frames, args.split_evenly, args.min_window_frames),
+                # J-Moshi lengthens the recording by the delay; Kyutai keeps the length of a window.
+                StreamDelayer(stream_delays, keep_length=not args.delay_whole_recording),
+                args.delay_whole_recording,
+            ),
+            MultiStreamExampleBuilder(
+                predicted_stream_names,
+                {
+                    lm_model.text_padding_token_id: args.padding_weight,
+                    lm_model.end_of_text_padding_id: args.end_of_padding_weight,
+                },
+            ),
+            pad_to_multiple=1,
+        )
+
+    def measure_windows(
+        dataset: MultiStreamDataset, calculator: MoshiLossCalculator
+    ) -> list[MoshiCrossEntropySums]:
         """Measure every window, write its sums to ``windows.jsonl`` and return them."""
         cuts = CutSet.from_shar(
             fields={
@@ -359,25 +402,29 @@ def main(argv: list[str] | None = None) -> None:
                 CODEC_FIELD: sorted(args.shar_dir.glob(f"{CODEC_FIELD}.*.tar")),
             }
         )
-        sums_of_windows = []
+        window_sums_list = []
         with open(args.output_dir / "windows.jsonl", "w") as windows_file:
             for cut in dataset.split_into_examples(cuts):
                 window_sums = calculator.sum_cross_entropies(dataset.read_window(cut))
-                sums_of_windows.append(window_sums)
+                window_sums_list.append(window_sums)
                 window_result = {
                     "recording_id": cut.recording.id,
                     "frames": cut.custom[WINDOW_FIELD],
                     **asdict(window_sums),
                 }
                 windows_file.write(json.dumps(window_result, ensure_ascii=False) + "\n")
-                logger.info("measured %d windows", len(sums_of_windows))
-        if not sums_of_windows:
+                logger.info("measured %d windows", len(window_sums_list))
+        if not window_sums_list:
             raise ValueError(f"the recordings of {args.shar_dir} have no window")
-        return sums_of_windows
+        return window_sums_list
 
-    def write_summary() -> None:
+    def write_summary(
+        losses: MoshiLosses, total_sums: MoshiCrossEntropySums, num_windows: int
+    ) -> None:
         """Write the losses, the means of each kind of target and the settings to ``loss.json``."""
-        sums_by_target = {field.name: getattr(sums, field.name) for field in fields(sums)}
+        sums_by_target = {
+            field.name: getattr(total_sums, field.name) for field in fields(total_sums)
+        }
         summary = {
             "total_loss": losses.text_loss + losses.audio_loss,
             "text_loss": losses.text_loss,
@@ -391,7 +438,7 @@ def main(argv: list[str] | None = None) -> None:
             "num_tokens": {
                 name: target_sums.num_tokens for name, target_sums in sums_by_target.items()
             },
-            "num_windows": len(sums_of_windows),
+            "num_windows": num_windows,
             "settings": {
                 name: value if isinstance(value, bool | int | float | None) else str(value)
                 for name, value in vars(args).items()
@@ -401,40 +448,10 @@ def main(argv: list[str] | None = None) -> None:
             json.dumps(summary, indent=2, ensure_ascii=False) + "\n"
         )
 
-    args = parse_args()
-    logging.basicConfig(level=logging.INFO)
-
-    lm_model = loaders.get_moshi_lm(
-        loaders.hf_get(args.checkpoint),
-        json.loads(args.lm_config.read_text()) if args.lm_config is not None else None,
-        device=args.device,
-        dtype=getattr(torch, args.dtype),
-    )
-    # A window gives as many positions as its frames, before the initial frame is added.
-    if lm_model.context is not None and args.max_window_frames > lm_model.context:
-        raise ValueError(
-            f"--max-window-frames {args.max_window_frames} is longer than the context of the "
-            f"model, {lm_model.context}"
-        )
-    stream_delays = build_stream_delays()
+    lm_model = load_lm_model()
+    stream_delays = build_stream_delays(lm_model)
     audio_stream_names = [name for name in stream_delays if name != TEXT_STREAM_NAME]
-    dataset = MultiStreamDataset(
-        build_reader(),
-        RecordingWindowing(
-            WindowSplitter(args.max_window_frames, args.split_evenly, args.min_window_frames),
-            # J-Moshi lengthens the recording by the delay; Kyutai keeps the length of a window.
-            StreamDelayer(stream_delays, keep_length=not args.delay_whole_recording),
-            args.delay_whole_recording,
-        ),
-        MultiStreamExampleBuilder(
-            audio_stream_names[: lm_model.dep_q],
-            {
-                lm_model.text_padding_token_id: args.padding_weight,
-                lm_model.end_of_text_padding_id: args.end_of_padding_weight,
-            },
-        ),
-        pad_to_multiple=1,
-    )
+    dataset = build_dataset(lm_model, stream_delays, audio_stream_names[: lm_model.dep_q])
     calculator = MoshiLossCalculator(
         lm_model,
         dataset.example_builder,
@@ -444,10 +461,10 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    sums_of_windows = measure_windows()
-    sums = sum(sums_of_windows[1:], start=sums_of_windows[0])
-    losses = calculator.calc_losses(sums)
-    write_summary()
+    window_sums_list = measure_windows(dataset, calculator)
+    total_sums = sum(window_sums_list[1:], start=window_sums_list[0])
+    losses = calculator.calc_losses(total_sums)
+    write_summary(losses, total_sums, len(window_sums_list))
     logger.info(
         "%s on %s: text loss %.4f, audio loss %.4f",
         args.checkpoint,
