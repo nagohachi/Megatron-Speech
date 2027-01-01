@@ -234,53 +234,64 @@ def calc_reference_shards(reference_tensors: dict[str, torch.Tensor]) -> dict[st
             reference_tensors[f"{gating}.linear_out.weight"], 1
         )
 
-    shards = {
-        "language_model.embedding.word_embeddings.weight": take_row_shard(
+    def add_temporal_transformer_shards() -> None:
+        """Add the shards of the text embeddings, the temporal layers and the output layer."""
+        shards["language_model.embedding.word_embeddings.weight"] = take_row_shard(
             reference_tensors["text_emb.weight"], tensor_parallel_size
-        ),
-        # The output layer has a row for the initial token too, which no target reads.
-        "language_model.output_layer.weight": take_row_shard(
-            reference_tensors["text_linear.weight"], TEXT_CARD + 1
-        ),
-        "language_model.decoder.final_layernorm.weight": reference_tensors[
+        )
+        for layer in range(LM_CONFIG["num_layers"]):
+            source = f"transformer.layers.{layer}"
+            target = f"language_model.decoder.layers.{layer}"
+            add_layer_shards(source, target, LM_CONFIG["num_heads"], "")
+            for norm, attribute in {
+                "1": "self_attention.linear_qkv",
+                "2": "mlp.linear_fc1",
+            }.items():
+                shards[f"{target}.{attribute}.layer_norm_weight"] = reference_tensors[
+                    f"{source}.norm{norm}.alpha"
+                ].flatten()
+        shards["language_model.decoder.final_layernorm.weight"] = reference_tensors[
             "out_norm.alpha"
-        ].flatten(),
-        "audio_decoder.text_embed_tokens.weight": take_row_shard(
+        ].flatten()
+        # The output layer has a row for the initial token too, which no target reads.
+        shards["language_model.output_layer.weight"] = take_row_shard(
+            reference_tensors["text_linear.weight"], TEXT_CARD + 1
+        )
+
+    def add_depth_decoder_shards() -> None:
+        """Add the shards of the depth decoder's tables, layers and heads of each codebook."""
+        shards["audio_decoder.text_embed_tokens.weight"] = take_row_shard(
             reference_tensors["depformer_text_emb.weight"], DECODER_TABLE_ROW_MULTIPLE
-        ),
-    }
+        )
+        for index in range(NUM_CODEBOOKS - 1):
+            shards[f"audio_decoder.embed_tokens.{index}.weight"] = take_row_shard(
+                reference_tensors[f"depformer_emb.{index}.weight"], DECODER_TABLE_ROW_MULTIPLE
+            )
+        for layer in range(DEPTH_CONFIG.num_hidden_layers):
+            source = f"depformer.layers.{layer}"
+            target = f"audio_decoder.depth_transformer.transformer.layers.{layer}"
+            for norm, reference_norm in {"input_layernorm": "1", "pre_mlp_layernorm": "2"}.items():
+                shards[f"{target}.{norm}.weight"] = reference_tensors[
+                    f"{source}.norm{reference_norm}.alpha"
+                ].flatten()
+            for index in range(NUM_CODEBOOKS):
+                add_layer_shards(source, target, DEPTH_CONFIG.num_attention_heads, f".{index}")
+        for index in range(NUM_CODEBOOKS):
+            shards[f"audio_decoder.input_projections.{index}.weight"] = take_shard(
+                reference_tensors[f"depformer_in.{index}.weight"], 0
+            )
+            shards[f"audio_decoder.lm_heads.{index}.weight"] = take_shard(
+                reference_tensors[f"linears.{index}.weight"], 0
+            )
+
+    shards = {}
     for index, name in enumerate(AUDIO_STREAM_NAMES):
         encoder = f"modality_submodules.{name}.encoders.{STREAM_ENCODER_ARGUMENT.encoder_name}"
         shards[f"{encoder}.embedding.weight"] = take_row_shard(
             reference_tensors[f"emb.{index}.weight"], tensor_parallel_size
         )
-    for layer in range(LM_CONFIG["num_layers"]):
-        source, target = f"transformer.layers.{layer}", f"language_model.decoder.layers.{layer}"
-        add_layer_shards(source, target, LM_CONFIG["num_heads"], "")
-        for norm, attribute in {"1": "self_attention.linear_qkv", "2": "mlp.linear_fc1"}.items():
-            shards[f"{target}.{attribute}.layer_norm_weight"] = reference_tensors[
-                f"{source}.norm{norm}.alpha"
-            ].flatten()
-    for layer in range(DEPTH_CONFIG.num_hidden_layers):
-        source = f"depformer.layers.{layer}"
-        target = f"audio_decoder.depth_transformer.transformer.layers.{layer}"
-        for norm, reference_norm in {"input_layernorm": "1", "pre_mlp_layernorm": "2"}.items():
-            shards[f"{target}.{norm}.weight"] = reference_tensors[
-                f"{source}.norm{reference_norm}.alpha"
-            ].flatten()
-        for index in range(NUM_CODEBOOKS):
-            add_layer_shards(source, target, DEPTH_CONFIG.num_attention_heads, f".{index}")
-    for index in range(NUM_CODEBOOKS):
-        shards[f"audio_decoder.input_projections.{index}.weight"] = take_shard(
-            reference_tensors[f"depformer_in.{index}.weight"], 0
-        )
-        shards[f"audio_decoder.lm_heads.{index}.weight"] = take_shard(
-            reference_tensors[f"linears.{index}.weight"], 0
-        )
-    for index in range(NUM_CODEBOOKS - 1):
-        shards[f"audio_decoder.embed_tokens.{index}.weight"] = take_row_shard(
-            reference_tensors[f"depformer_emb.{index}.weight"], DECODER_TABLE_ROW_MULTIPLE
-        )
+    add_temporal_transformer_shards()
+    add_depth_decoder_shards()
     return shards
 
 
