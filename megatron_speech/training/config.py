@@ -12,6 +12,7 @@ Overrides are ``key.subkey=value`` tokens; values are parsed as YAML scalars
 """
 
 import copy
+from dataclasses import MISSING, fields
 from pathlib import Path
 
 import yaml
@@ -59,3 +60,46 @@ class RunConfigLoader:
             else:
                 out[key] = copy.deepcopy(value)
         return out
+
+    @classmethod
+    def build_section[ConfigT](
+        cls, config_class: type[ConfigT], section: ConfigValue, section_name: str
+    ) -> ConfigT:
+        """Build the config object of one section of a run config, and check the section.
+
+        Parameters
+        ----------
+        config_class
+            Dataclass whose fields are the settings of the section.
+        section
+            The section. The values that are not YAML values, such as a path, are converted by
+            the caller.
+        section_name
+            Dotted name of the section, such as ``data.windows``; error messages name it.
+
+        Raises
+        ------
+        ValueError
+            When the section is not a mapping, has an unknown setting, lacks one without a
+            default, or has a setting that is not true or false where the field is a bool.
+        """
+        if not isinstance(section, dict):
+            raise ValueError(f"{section_name} must be a mapping, got {section!r}")
+        config_fields = {config_field.name: config_field for config_field in fields(config_class)}
+        unknown_keys = sorted(section.keys() - config_fields.keys())
+        if unknown_keys:
+            raise ValueError(f"{section_name} has no settings {unknown_keys}")
+        missing_keys = [
+            name
+            for name, config_field in config_fields.items()
+            if config_field.default is MISSING
+            and config_field.default_factory is MISSING
+            and name not in section
+        ]
+        if missing_keys:
+            raise ValueError(f"{section_name} needs the settings {missing_keys}")
+        for key, value in section.items():
+            # A string such as "false" would count as true.
+            if config_fields[key].type is bool and not isinstance(value, bool):
+                raise ValueError(f"{section_name}.{key} must be true or false, got {value!r}")
+        return config_class(**section)
