@@ -250,6 +250,7 @@ class MoshiDepthDecoderConfig:
     - ``make_vocab_size_divisible_by``: multiple that the rows of the embedding tables are
       padded to. Unlike Megatron's setting of the same name, it is not multiplied by the tensor
       parallel size, so that the tables have the same shape with every tensor parallel size.
+      Optimizer states, which load only with the shape they were saved with, then do so too.
     """
 
     depth_config: MoshiDepthConfig
