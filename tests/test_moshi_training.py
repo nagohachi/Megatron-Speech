@@ -18,10 +18,11 @@ from lhotse.supervision import AlignmentItem
 from megatron.core import dist_checkpointing, parallel_state
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.training.arguments import parse_args, validate_args
+from megatron.training.models.base import ModelConfig
 
 from megatron_speech.data.codec_shar import CODEC_FIELD
 from megatron_speech.data.provider import PackedRowDatasetsProvider
-from megatron_speech.models.moshi import STREAM_ENCODER_ARGUMENT, build_moshi
+from megatron_speech.models.moshi import STREAM_ENCODER_ARGUMENT, MoshiConfig, build_moshi
 from megatron_speech.models.multi_stream import MultiStreamMimoModel
 from megatron_speech.training.config import ConfigDict
 from megatron_speech.training.multi_stream_step import MultiStreamForwardStep
@@ -280,6 +281,16 @@ def test_first_loss_matches_model_on_one_rank(
     )
     # A NaN error fails the comparison.
     assert all(error < TOLERANCES[dtype] for error in errors.values()), errors
+
+
+@pytest.mark.parametrize("dtype", [torch.float32], ids=str)
+@pytest.mark.parametrize("training_tensor_parallel_size", [1], ids=["tp1"])
+def test_checkpoint_holds_kyutai_settings(first_step: FirstStep, run_config: ConfigDict) -> None:
+    """Check that the saved model config has the Kyutai settings that the export reads."""
+    run_config_path = first_step.checkpoint_dir / "run_config.yaml"
+    model_config = ModelConfig.from_dict(yaml.safe_load(run_config_path.read_text())["model"])
+    assert isinstance(model_config, MoshiConfig)
+    assert model_config.lm_config == run_config["model"]["lm_config"]
 
 
 def test_training_lowers_loss(train_moshi: Callable[..., str]) -> None:

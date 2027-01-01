@@ -294,6 +294,7 @@ class MoshiConfigReader:
             ),
             user_stream_names=self.build_stream_config().audio_stream_names[dep_q:],
             num_text_output_tokens=self.lm_config["text_card"],
+            lm_config=self.lm_config,
             text_loss_weight=text_loss_weight,
             audio_loss_weight=audio_loss_weight,
         )

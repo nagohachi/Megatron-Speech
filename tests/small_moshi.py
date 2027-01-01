@@ -1,11 +1,14 @@
+import re
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
 from megatron.training.argument_utils import gpt_config_from_args
 from megatron.training.arguments import parse_args, validate_args
 from moshi.models import LMModel
+from safetensors.torch import save_file
 
 from megatron_speech.components.decoders.moshi_depth import MoshiDepthConfig
 from megatron_speech.conversion.moshi import MoshiConfigReader
@@ -111,6 +114,12 @@ ABSENT_STREAM_NAME = "user_1"
 # Rows of the embedding tables are padded to a multiple of 4, not 128, so that the second rank of
 # TP=2 holds rows of codes too, whose gradients are compared.
 TABLE_ROW_MULTIPLE = 4
+# Names of the attention weights that LMModel splits over the positions of the depth
+# transformer (one position in the temporal transformer), and that its checkpoints stack.
+SPLIT_ATTENTION_WEIGHT_PATTERN = re.compile(r"(.*\.self_attn\.)(in_projs|out_projs)\.(\d+)\.weight")
+STACKED_ATTENTION_WEIGHT_NAMES = {"in_projs": "in_proj_weight", "out_projs": "out_proj.weight"}
+# A weight of the checkpoint that the model does not hold, as Mimi's in moshiko's directory.
+CODEC_WEIGHT_NAME = "codec.decoder.weight"
 
 
 @dataclass
@@ -136,6 +145,30 @@ def build_reference_lm_model() -> LMModel:
             elif name.startswith(("text_linear", "linears")):
                 parameter *= 5
     return reference
+
+
+def save_kyutai_checkpoint(reference: LMModel, kyutai_dir: Path) -> None:
+    """Save the weights of ``reference`` in ``kyutai_dir`` as Kyutai's released checkpoints do.
+
+    The attention weights of each layer are stacked over its positions, and a codec weight is
+    in a file of its own, as Mimi's is.
+    """
+    stacked_weights: dict[str, list[torch.Tensor]] = {}
+    weights = {}
+    for name, parameter in reference.state_dict().items():
+        match = SPLIT_ATTENTION_WEIGHT_PATTERN.fullmatch(name)
+        if match is None:
+            weights[name] = parameter
+        else:
+            stacked_name = f"{match[1]}{STACKED_ATTENTION_WEIGHT_NAMES[match[2]]}"
+            stacked_weights.setdefault(stacked_name, []).append(parameter)
+    weights.update({name: torch.cat(parts) for name, parts in stacked_weights.items()})
+    kyutai_dir.mkdir(parents=True)
+    save_file(
+        {name: weight.contiguous().cpu() for name, weight in weights.items()},
+        kyutai_dir / "model.safetensors",
+    )
+    save_file({CODEC_WEIGHT_NAME: torch.randn(4, 4)}, kyutai_dir / "codec.safetensors")
 
 
 def build_moshi_config(dtype: torch.dtype, tensor_parallel_size: int) -> MoshiConfig:

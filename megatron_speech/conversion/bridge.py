@@ -93,6 +93,12 @@ class MappingBridge(MegatronModelBridge):
             files and their index.
         path
             Directory to write.
+
+        Raises
+        ------
+        ValueError
+            On rank 0, if a weight of the models has another shape than in ``checkpoint``, as
+            when the models were built with other settings than those of ``checkpoint``.
         """
         rank = torch.distributed.get_rank()
 
@@ -102,6 +108,15 @@ class MappingBridge(MegatronModelBridge):
             for name, tensor in self.stream_weights_megatron_to_hf(
                 models, checkpoint, show_progress=False
             ):
+                # save_generator writes the weights in the files of checkpoint without checking
+                # their shapes.
+                if rank == 0 and name in checkpoint.state:
+                    checkpoint_shape = checkpoint.state[name].shape
+                    if tensor.shape != checkpoint_shape:
+                        raise ValueError(
+                            f"{name} has the shape {tuple(tensor.shape)} in the models but "
+                            f"{tuple(checkpoint_shape)} in {checkpoint.model_name_or_path}"
+                        )
                 converted_names.add(name)
                 yield name, tensor
             if rank == 0:
