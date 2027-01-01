@@ -113,7 +113,7 @@ def list_reference_shards(
 
 
 @pytest.fixture(name="depth_transformer")
-def build_depth_transformer_with_reference_weights(
+def load_reference_weights_into_depth_transformer(
     reference_transformer: StreamingTransformer, dtype: torch.dtype, tensor_parallel_size: int
 ) -> MoshiDepthTransformer:
     """Build the depth transformer under test with this rank's part of the reference weights."""
