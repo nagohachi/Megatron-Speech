@@ -109,6 +109,22 @@ def test_streams_hold_codes_of_each_channel(
             assert stream.target_frame_mask.all()
 
 
+def test_turns_off_tf32(config_path: Path, tmp_path: Path) -> None:
+    """Check that the conversion computes in fp32 without TF32, also where TF32 was on."""
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+    main(
+        [
+            "--config",
+            str(config_path),
+            str(write_audio_shar(tmp_path, 1, 24000)),
+            str(tmp_path / "codes"),
+        ]
+    )
+    assert not torch.backends.cuda.matmul.allow_tf32
+    assert not torch.backends.cudnn.allow_tf32
+
+
 def test_cuts_hold_shape_of_codec_output(config_path: Path, tmp_path: Path) -> None:
     """Check that the cut files alone give the shape of the codec output of each recording."""
     shar_dir = write_audio_shar(tmp_path, 2, 24000)
