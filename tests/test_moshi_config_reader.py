@@ -1,4 +1,4 @@
-from moshi.models import LMModel, loaders
+from moshi.models import LMModel
 
 from megatron_speech.components.decoders.moshi_depth import (
     MoshiDepthConfig,
@@ -7,6 +7,7 @@ from megatron_speech.components.decoders.moshi_depth import (
 from megatron_speech.components.encoders.codebook_embedding import CodebookEmbeddingConfig
 from megatron_speech.conversion.moshi import MoshiConfigReader
 from megatron_speech.data.moshi import MoshiStreamConfig
+from megatron_speech.training.config import ConfigDict
 from tests.small_moshi import (
     AUDIO_CARD,
     DEPTH_CONFIG,
@@ -20,8 +21,38 @@ from tests.small_moshi import (
     TEXT_CARD,
 )
 
-# The LMModel arguments of moshiko and J-Moshi, which moshi uses for checkpoints without a config.
-MOSHIKO_LM_CONFIG = loaders._lm_kwargs
+# The LMModel arguments of moshiko and J-Moshi, those of moshi 0.2.13 for checkpoints without a
+# config.
+MOSHIKO_LM_CONFIG: ConfigDict = {
+    "dim": 4096,
+    "text_card": 32000,
+    "existing_text_padding_id": 3,
+    "n_q": 16,
+    "dep_q": 8,
+    "card": 2048,
+    "num_heads": 32,
+    "num_layers": 32,
+    "hidden_scale": 4.125,
+    "causal": True,
+    "layer_scale": None,
+    "context": 3000,
+    "max_period": 10000,
+    "gating": "silu",
+    "norm": "rms_norm_f32",
+    "positional_embedding": "rope",
+    "depformer_dim": 1024,
+    "depformer_dim_feedforward": 4224,
+    "depformer_num_heads": 16,
+    "depformer_num_layers": 6,
+    "depformer_layer_scale": None,
+    "depformer_multi_linear": True,
+    "depformer_context": 8,
+    "depformer_max_period": 10000,
+    "depformer_gating": "silu",
+    "depformer_pos_emb": "none",
+    "depformer_weights_per_step": True,
+    "delays": [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1],
+}
 
 
 def test_builds_decoder_config_of_moshiko() -> None:
