@@ -326,6 +326,33 @@ def test_builds_window_without_targets() -> None:
     assert example.audio_targets["latents"].shape == (0, 4)
     assert example.audio_target_masks["latents"].dtype == torch.bool
     assert example.audio_target_masks["latents"].shape == (0,)
+    assert example.audio_present_masks["latents"].dtype == torch.bool
+    assert example.audio_present_masks["latents"].shape == (0,)
+
+
+def test_marks_present_frames_apart_from_targets() -> None:
+    """Check that the present masks of the audio decoder streams are True also at no target.
+
+    The semantic codebook is a target at frames 1 to 3. The acoustic codebook is absent at
+    frame 1, present but no target at frame 2, and a target at frame 3.
+    """
+    all_frames = torch.ones(4, dtype=torch.bool)
+    window = AlignedStreams(
+        {
+            "text": FrameStream(torch.arange(4), all_frames, all_frames),
+            "semantic": FrameStream(torch.arange(4), all_frames, all_frames),
+            "acoustic": FrameStream(
+                torch.arange(4),
+                torch.tensor([True, False, True, True]),
+                torch.tensor([True, False, False, True]),
+            ),
+        }
+    )
+    example = MultiStreamExampleBuilder(["semantic", "acoustic"], {}).build(window)
+    assert example.audio_decoder_positions.tolist() == [0, 1, 2]
+    assert example.audio_present_masks["semantic"].tolist() == [True, True, True]
+    assert example.audio_present_masks["acoustic"].tolist() == [False, True, True]
+    assert example.audio_target_masks["acoustic"].tolist() == [False, False, True]
 
 
 @pytest.mark.parametrize("missing_name", ["text", "acoustic"])

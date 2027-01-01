@@ -26,8 +26,11 @@ class MultiStreamForwardStep:
     Kyutai's moshi-finetune and J-Moshi's training code, which needs
     ``calculate_per_token_loss=False``.
 
-    The audio decoder of the model takes ``audio_targets`` and ``audio_target_masks`` of
-    ``PackedMultiStreamBatch`` as keyword arguments, dicts from the stream names to the tensors.
+    The audio decoder of the model takes ``audio_targets``, ``audio_target_masks`` and
+    ``audio_present_masks`` of ``PackedMultiStreamBatch`` as keyword arguments, dicts from the
+    stream names to the tensors, and ``text_targets``, the ``labels`` at
+    ``audio_decoder_token_indices``: Moshi's depth transformer reads the text token that the
+    position predicts before the first codebook.
     """
 
     def __init__(
@@ -128,6 +131,10 @@ class MultiStreamForwardStep:
                 "audio_target_masks": {
                     name: masks.cuda() for name, masks in batch.audio_target_masks.items()
                 },
+                "audio_present_masks": {
+                    name: masks.cuda() for name, masks in batch.audio_present_masks.items()
+                },
+                "text_targets": batch.labels[0, batch.audio_decoder_token_indices].cuda(),
             },
             cu_seqlens=batch.cu_seqlens.cuda(),
             max_seqlen=batch.max_seqlen,

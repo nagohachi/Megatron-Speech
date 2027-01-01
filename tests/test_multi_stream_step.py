@@ -73,8 +73,14 @@ class MaskedLinearAudioDecoder(torch.nn.Module):
         hidden_states: torch.Tensor,
         audio_targets: dict[str, torch.Tensor],
         audio_target_masks: dict[str, torch.Tensor],
+        audio_present_masks: dict[str, torch.Tensor],
+        text_targets: torch.Tensor,
     ) -> torch.Tensor:
-        """Return the mean squared error at the targets of the stream, or 0 without targets."""
+        """Return the mean squared error at the targets of the stream, or 0 without targets.
+
+        The present masks and the text targets are not read;
+        ``test_passes_text_targets_and_present_masks`` checks them.
+        """
         target_mask = audio_target_masks[AUDIO_DECODER_STREAM_NAME]
         predicted_values = self.linear(hidden_states).float()[target_mask]
         errors = predicted_values - audio_targets[AUDIO_DECODER_STREAM_NAME][target_mask]
@@ -239,6 +245,10 @@ def run_microbatches_on_one_rank(
                 "audio_target_masks": {
                     name: masks.cuda() for name, masks in batch.audio_target_masks.items()
                 },
+                "audio_present_masks": {
+                    name: masks.cuda() for name, masks in batch.audio_present_masks.items()
+                },
+                "text_targets": batch.labels[0, batch.audio_decoder_token_indices].cuda(),
             },
             cu_seqlens=batch.cu_seqlens.cuda(),
             max_seqlen=batch.max_seqlen,
@@ -352,3 +362,40 @@ def test_rejects_micro_batch_of_other_streams() -> None:
     batch = PackedMultiStreamBatch.build([BUILDER.build(window)], pad_to_multiple=1)
     with pytest.raises(ValueError, match=re.escape(f"{sorted(STREAM_NAMES)} besides the text")):
         forward_step(iter([batch]), torch.nn.Identity())
+
+
+@pytest.mark.gpu
+def test_passes_text_targets_and_present_masks(
+    microbatch_examples: list[list[MultiStreamExample]],
+) -> None:
+    """Check that the audio decoder gets the text targets and the present masks of its positions.
+
+    The text targets are the labels at the positions of the audio decoder, window after window.
+    """
+
+    def record_model_arguments(
+        **arguments: torch.Tensor | dict[str, torch.Tensor | dict[str, torch.Tensor]],
+    ) -> MultiStreamLosses:
+        """Keep the audio decoder inputs that the forward step passes, and return zero losses."""
+        audio_decoder_inputs.update(arguments["audio_decoder_inputs"])
+        zero = torch.zeros((), device="cuda")
+        return MultiStreamLosses(text_loss=zero, audio_loss=zero, total_loss=zero)
+
+    audio_decoder_inputs = {}
+    examples = microbatch_examples[0]
+    forward_step = MultiStreamForwardStep(
+        build_llm_config(torch.float32, 1), STREAM_ENCODER_ARGUMENTS
+    )
+    forward_step(
+        iter([PackedMultiStreamBatch.build(examples, pad_to_multiple=1)]), record_model_arguments
+    )
+    expected_text_targets = torch.cat(
+        [example.labels[example.audio_decoder_positions] for example in examples]
+    )
+    assert torch.equal(audio_decoder_inputs["text_targets"].cpu(), expected_text_targets)
+    present_masks = audio_decoder_inputs["audio_present_masks"]
+    assert present_masks.keys() == {AUDIO_DECODER_STREAM_NAME}
+    expected_present_mask = torch.cat(
+        [example.audio_present_masks[AUDIO_DECODER_STREAM_NAME] for example in examples]
+    )
+    assert torch.equal(present_masks[AUDIO_DECODER_STREAM_NAME].cpu(), expected_present_mask)
