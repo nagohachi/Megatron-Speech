@@ -1,10 +1,10 @@
 from dataclasses import dataclass
+from typing import ClassVar
 
 from megatron.core.models.mimo.config.base_configs import MimoModelConfig
 from megatron.core.models.mimo.submodules.audio import AudioModalitySubmodules
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.transformer.spec_utils import ModuleSpec
-from megatron.training.models.gpt import GPTModelConfig
 
 from megatron_speech.components.decoders.moshi_depth import (
     MoshiDepthDecoder,
@@ -17,6 +17,8 @@ from megatron_speech.components.encoders.codebook_embedding import (
 from megatron_speech.data.multi_stream import TEXT_STREAM_NAME
 from megatron_speech.models.language_model import (
     MultiStreamLanguageModel,
+    SpeechModelBuilder,
+    SpeechModelConfig,
     build_language_model_spec,
 )
 from megatron_speech.models.multi_stream import MultiStreamMimoModel
@@ -27,8 +29,8 @@ from megatron_speech.training.multi_stream_step import StreamEncoderArgument
 STREAM_ENCODER_ARGUMENT = StreamEncoderArgument("codebook_embedding", "codes")
 
 
-@dataclass
-class MoshiConfig:
+@dataclass(kw_only=True)
+class MoshiConfig(SpeechModelConfig):
     """Config of Moshi built as a ``MultiStreamMimoModel``.
 
     - ``llm_config``: the temporal transformer, from the Megatron arguments of
@@ -40,9 +42,11 @@ class MoshiConfig:
     - ``num_text_output_tokens``: text tokens that the LLM's output predicts, Kyutai's
       ``text_card``, one fewer than the input tokens.
     - ``text_loss_weight`` and ``audio_loss_weight``: weights of the two losses in the total.
+
+    Megatron's training loop builds the model from this config with ``MoshiBuilder``.
     """
 
-    llm_config: GPTModelConfig
+    builder: ClassVar[str] = "megatron_speech.models.moshi.MoshiBuilder"
     embedding_config: CodebookEmbeddingConfig
     decoder_config: MoshiDepthDecoderConfig
     user_stream_names: list[str]
@@ -156,3 +160,11 @@ def build_moshi(config: MoshiConfig, pg_collection: ProcessGroupCollection) -> M
         tp_group=pg_collection.tp,
         num_text_output_tokens=config.num_text_output_tokens,
     )
+
+
+class MoshiBuilder(SpeechModelBuilder):
+    """Builder that Megatron's training loop makes from a ``MoshiConfig`` to get the model."""
+
+    def build_mimo_model(self, pg_collection: ProcessGroupCollection) -> MultiStreamMimoModel:
+        """Build Moshi."""
+        return build_moshi(self._model_config, pg_collection)

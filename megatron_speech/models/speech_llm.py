@@ -6,10 +6,9 @@ from megatron.core.models.mimo import MimoModel
 from megatron.core.models.mimo.config.base_configs import MimoModelConfig
 from megatron.core.models.mimo.submodules.audio import AudioModalitySubmodules
 from megatron.core.process_groups_config import ProcessGroupCollection
-from megatron.core.transformer import MegatronModule, TransformerConfig
+from megatron.core.transformer import MegatronModule
 from megatron.core.transformer.spec_utils import ModuleSpec
-from megatron.training.models.base import ModelConfig
-from megatron.training.models.gpt import GPTModelBuilder, GPTModelConfig
+from megatron.training.models.gpt import GPTModelConfig
 
 from megatron_speech.components.registry import (
     ENCODERS,
@@ -17,7 +16,12 @@ from megatron_speech.components.registry import (
     EncoderConfig,
     ProjectorConfig,
 )
-from megatron_speech.models.language_model import SpeechLanguageModel, build_language_model_spec
+from megatron_speech.models.language_model import (
+    SpeechLanguageModel,
+    SpeechModelBuilder,
+    SpeechModelConfig,
+    build_language_model_spec,
+)
 from megatron_speech.peft.lora import LoRAConfig, apply_lora
 from megatron_speech.training.config import ConfigDict
 
@@ -89,7 +93,7 @@ class ComponentLoRAConfig(LoRAConfig):
 
 
 @dataclass(kw_only=True)
-class SpeechLLMConfig(ModelConfig):
+class SpeechLLMConfig(SpeechModelConfig):
     """Shape of the speech LLM: the LLM, the audio encoder and the projector between them.
 
     Each ``audio_token_id`` in the LLM's input takes one projected encoder frame, in order.
@@ -103,7 +107,6 @@ class SpeechLLMConfig(ModelConfig):
     """
 
     builder: ClassVar[str] = "megatron_speech.models.speech_llm.SpeechLLMBuilder"
-    llm_config: GPTModelConfig
     encoder_config: EncoderConfig
     projector_config: ProjectorConfig
     audio_token_id: int
@@ -120,31 +123,6 @@ class SpeechLLMConfig(ModelConfig):
                 f"{sorted(frozen_lora_components)} are in both lora_config.components and "
                 "frozen_components; LoRA trains its adapters in a frozen component itself"
             )
-
-    @property
-    def transformer(self) -> TransformerConfig:
-        """Config of the LLM's layers, from which Megatron takes the parallelism and precision."""
-        return self.llm_config.transformer
-
-    @property
-    def make_vocab_size_divisible_by(self) -> int:
-        """Multiple to which Megatron pads the vocabulary when it builds the tokenizer."""
-        return self.llm_config.make_vocab_size_divisible_by
-
-    @property
-    def vocab_size(self) -> int | None:
-        """Vocabulary of the LLM, from which Megatron counts the operations of a training step."""
-        return self.llm_config.vocab_size
-
-    @property
-    def should_pad_vocab(self) -> bool:
-        """Whether the vocabulary is padded to a multiple of ``make_vocab_size_divisible_by``."""
-        return self.llm_config.should_pad_vocab
-
-    @property
-    def share_embeddings_and_output_weights(self) -> bool:
-        """Whether the LLM's output layer uses the weights of its token embeddings."""
-        return self.llm_config.share_embeddings_and_output_weights
 
     @classmethod
     def build(cls, llm_config: GPTModelConfig, model_section: ConfigDict) -> "SpeechLLMConfig":
@@ -312,23 +290,9 @@ def _get_component_modules(model: MimoModel) -> dict[str, torch.nn.Module]:
     return {name: model.get_submodule(path) for name, path in COMPONENT_MODULE_NAMES.items()}
 
 
-class SpeechLLMBuilder(GPTModelBuilder):
-    """Builder that Megatron's training loop makes from a ``SpeechLLMConfig`` to get the model.
+class SpeechLLMBuilder(SpeechModelBuilder):
+    """Builder that Megatron's training loop makes from a ``SpeechLLMConfig`` to get the model."""
 
-    ``GPTModelBuilder.build_distributed_models`` runs the hooks of the config and wraps the model
-    that ``build_model`` returns. Of the config, it reads only the fields of every
-    ``ModelConfig`` and ``transformer``.
-    """
-
-    def build_model(
-        self,
-        pg_collection: ProcessGroupCollection,
-        pre_process: bool | None = None,
-        post_process: bool | None = None,
-        vp_stage: int | None = None,
-    ) -> MimoModel:
-        """Build the speech LLM, which is whole on every rank whatever pipeline stage is given."""
-        model = build_speech_llm(self._model_config, pg_collection)
-        # The training loop reads the groups from the model; MimoModel does not keep them.
-        model.pg_collection = pg_collection
-        return model
+    def build_mimo_model(self, pg_collection: ProcessGroupCollection) -> MimoModel:
+        """Build the speech LLM."""
+        return build_speech_llm(self._model_config, pg_collection)

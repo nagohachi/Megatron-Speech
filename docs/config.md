@@ -8,9 +8,10 @@ data:      # recipe ごとのデータ設定
 megatron:  # Megatron-LM のコマンドライン引数（{micro-batch-size: 1, bf16: true} の形）
 ```
 
-`model.type` には、次のどちらかを書く。
+`model.type` には、次のどれかを書く。
 
 - `speech_llm`: 学習済みの Qwen3-ASR から始める学習。設定は[下の節](#speech-llmmodeltype-speech_llm)にある。
+- `moshi`: Kyutai の Moshi の、乱数の重みからの学習。設定は[下の節](#moshimodeltype-moshi)にある。
 - `gpt`: Megatron-LM の GPT の学習。環境が動くことを確かめるときに使う（例は `configs/gpt/tiny_mock.yaml`）。`data` は使わず、データも `megatron` で指定する。
 
 コマンドラインの `key.subkey=value` で値を上書きできる（例 `megatron.train-iters=100`）。`base:` に別のファイルを書くと、そのファイルの値に、このファイルの値を上書きする。`base:` の相対パスは、このファイルのディレクトリから数える。
@@ -83,3 +84,55 @@ megatron:
 - `global-batch-size` は、1 step で使う行の数である。1 行には複数の発話が入る。
 - GPU メモリの使用量は、`max_tokens_per_batch` で変わる。Qwen3-ASR-1.7B の全パラメータを GPU 1 枚で学習すると、2048 では最大 42.0 GB を使い、4096 では 48 GB の GPU でメモリが足りなくなった。複数の GPU で学習すると、1 枚あたりの使用量は減る（2048 のとき、`tensor-model-parallel-size: 2` で 22.2 GB、data parallel の 2 枚で 30.4 GB）。
 - `micro-batch-size`（1）、`dataloader-type`（`external`）、`calculate-per-token-loss`（`true`）は変えられない。
+
+## Moshi（`model.type: moshi`）
+
+Kyutai の [Moshi](https://github.com/kyutai-labs/moshi)（text と 2 人の話者の音声の codebook を、フレームごとに 1 step ずつ読んで予測するモデル）を、乱数の重みから学習する recipe である。データは、[codec の出力への変換](data.md#codec-の出力への変換)で作った、2 channel の対話の Shar である。例は `configs/moshi/small_random.yaml` にある。
+
+```yaml
+model:
+  type: moshi
+  lm_config: {dim: 1024, text_card: 32000, n_q: 16, dep_q: 8, card: 2048, ...}
+
+data:
+  train_shar_dirs: [<Shar のディレクトリ>]
+  text_tokenizer: hf://kyutai/moshiko-pytorch-bf16/tokenizer_spm_32k_3.model
+  token_bucketing_config:
+    max_tokens_per_batch: 2502
+    max_tokens_per_example: 1251
+
+megatron:
+  tensor-model-parallel-size: 2
+  global-batch-size: 16
+```
+
+### model
+
+- `lm_config`（必須）は、Kyutai の `LMModel` の引数である。Kyutai の形式の checkpoint の `config.json` と同じ形で書く。temporal transformer（フレームごとに text と音声を読む transformer）の形、depth transformer（1 フレームの中で codebook を順に予測する transformer）の形、codebook の数と遅延をここから決める。`delays` と、`LMModel` の既定値が Moshi と違う `depformer_multi_linear: true`、`depformer_weights_per_step: true`、`depformer_pos_emb: none` は、省略できない。
+- `first_codebook_weight_multiplier`（既定 100）は、音声の loss での、最初の codebook の重みである。ほかの codebook の重みは 1 である。
+- `text_loss_weight` と `audio_loss_weight`（既定はどちらも 1）は、学習する loss（text の loss と音声の loss の重みつき和）での重みである。
+- 既定値は、Kyutai の [moshi-finetune](https://github.com/kyutai-labs/moshi-finetune) の設定例と同じである。text の loss は、micro-batch ごとの、PAD と EPAD の重みをつけた cross entropy の平均である（Kyutai の moshi-finetune と同じ）。J-Moshi の学習コードの平均の取り方（PAD とほかの token に分けて平均して足す）は選べない。
+
+### data
+
+- `train_shar_dirs`（必須）、`valid_shar_dirs`、`token_bucketing_config`（必須）、`num_workers` は、[speech LLM の data](#data) と同じである。token の数は、窓の長さ（遅延のあとのフレーム数と最初のフレーム）で数える。
+- `text_tokenizer`（必須）は、text の SentencePiece のモデルである。手元のファイルの path か `hf://<repository>/<ファイル>` で書く。
+- `moshi_channel`（既定 0）は、Moshi の側の話者の channel である。もう一方の channel は user の音声になり、モデルはそれを読むだけで予測しない。
+- `text_stream` には text の置き方を、`windows` には録音を窓に切る方法を書く。`padding_weight` と `end_of_padding_weight`（既定はどちらも 0.5）は、text の loss での PAD と EPAD の重みである。既定値は Kyutai の moshi-finetune の設定である。[J-Moshi の学習コード](https://github.com/nu-dialogue/moshi-finetune)と同じデータにする設定は、次のとおりである（[Moshi の loss の測定](evaluation.md#moshi-の-loss-の測定)の J-Moshi の引数と同じ）。単語を空白で区切る言語では、`text_stream` に `space_between_words: true` も加える。
+
+```yaml
+data:
+  text_stream: {keep_and_shift: true, divide_by_frame_duration: true, fill_first_padding_frame: true, join_words: true, drop_words_without_duration: false}
+  windows: {max_frames: 2048, min_frames: 128, split_evenly: true, delay_whole_recording: true}
+  end_of_padding_weight: 1
+```
+
+- 各設定の意味は `MoshiTextStreamConfig` と `MoshiWindowConfig`（`megatron_speech/data/moshi.py`）にある。
+- 1 つの窓の長さは、`lm_config.context` 以下でなければならない。
+
+### megatron
+
+- temporal transformer の形は `lm_config` から決まるので、書かなくてよい。
+- `seq-length` の既定は `max_tokens_per_batch`、dropout の既定は 0 である。
+- `make-vocab-size-divisible-by`（既定 128）は、text の表と codebook の表の行数を揃える倍数である。text の表は、さらに tensor parallel の大きさを掛けた倍数まで揃える。
+- `micro-batch-size`（1）、`dataloader-type`（`external`）、`calculate-per-token-loss`（`false`）は変えられない。1 step の loss は、micro-batch ごとの loss の平均である（Kyutai の moshi-finetune と同じ）。

@@ -1,0 +1,58 @@
+# Training of a small Moshi from random weights, with Kyutai's text tokenizer and Mimi's 8
+# codebooks for each speaker.
+#
+#   CUDA_VISIBLE_DEVICES=0,1 apptainer/run.sh python -m torch.distributed.run --nproc-per-node 2 \
+#       -m megatron_speech.training.train --config configs/moshi/small_random.yaml
+model:
+  type: moshi
+  # Arguments of Kyutai's LMModel, as in the config.json of a checkpoint: moshiko's, with fewer
+  # and smaller layers.
+  lm_config:
+    dim: 1024
+    text_card: 32000
+    existing_text_padding_id: 3
+    n_q: 16
+    dep_q: 8
+    card: 2048
+    num_heads: 8
+    num_layers: 8
+    hidden_scale: 4.125
+    causal: true
+    layer_scale: null
+    context: 3000
+    max_period: 10000
+    gating: silu
+    norm: rms_norm_f32
+    positional_embedding: rope
+    depformer_dim: 512
+    depformer_dim_feedforward: 2112
+    depformer_num_heads: 8
+    depformer_num_layers: 4
+    depformer_multi_linear: true
+    depformer_pos_emb: none
+    depformer_weights_per_step: true
+    delays: [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1]
+
+data:
+  train_shar_dirs: [<Shar of the codec output>]
+  valid_shar_dirs: [<Shar of the codec output>]
+  text_tokenizer: hf://kyutai/moshiko-pytorch-bf16/tokenizer_spm_32k_3.model
+  token_bucketing_config:
+    # Two windows of 1250 frames, each with the initial frame.
+    max_tokens_per_batch: 2502
+    max_tokens_per_example: 1251
+
+megatron:
+  tensor-model-parallel-size: 2
+  global-batch-size: 16
+  train-iters: 1000
+  lr: 3.0e-4
+  min-lr: 3.0e-5
+  lr-decay-style: cosine
+  lr-warmup-iters: 100
+  weight-decay: 0.1
+  clip-grad: 1.0
+  bf16: true
+  log-interval: 10
+  eval-interval: 100
+  eval-iters: 4
