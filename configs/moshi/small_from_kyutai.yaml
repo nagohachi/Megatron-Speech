@@ -1,0 +1,66 @@
+# Training of a small Moshi from the weights of a Kyutai checkpoint, with the optimizer and
+# learning rate schedule of Kyutai's moshi-finetune (AdamW with betas 0.9 and 0.95 and
+# OneCycleLR over 40 steps, pct_start 0.05), in fp32. Each step is one packed row of 16 windows
+# of 10 s, as a moshi-finetune step of batch_size 16 and duration_sec 10.
+#
+#   CUDA_VISIBLE_DEVICES=0 apptainer/run.sh python -m torch.distributed.run --nproc-per-node 1 \
+#       -m megatron_speech.training.train --config configs/moshi/small_from_kyutai.yaml
+model:
+  type: moshi
+  kyutai_checkpoint: <directory of a Kyutai checkpoint with this lm_config>
+  lm_config:
+    dim: 1024
+    text_card: 32000
+    existing_text_padding_id: 3
+    n_q: 16
+    dep_q: 8
+    card: 2048
+    num_heads: 8
+    num_layers: 8
+    hidden_scale: 4.125
+    causal: true
+    layer_scale: null
+    context: 3000
+    max_period: 10000
+    gating: silu
+    norm: rms_norm_f32
+    positional_embedding: rope
+    depformer_dim: 512
+    depformer_dim_feedforward: 2112
+    depformer_num_heads: 8
+    depformer_num_layers: 4
+    depformer_multi_linear: true
+    depformer_pos_emb: none
+    depformer_weights_per_step: true
+    delays: [0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1]
+
+data:
+  train_shar_dirs: [<Shar of the codec output of 16 recordings of 10 s>]
+  text_tokenizer: hf://kyutai/moshiko-pytorch-bf16/tokenizer_spm_32k_3.model
+  windows:
+    max_frames: 125
+  token_bucketing_config:
+    # 16 windows of 125 frames, each with the initial frame.
+    max_tokens_per_batch: 2016
+    max_tokens_per_example: 126
+    # Without shuffling, each row is the 16 windows, as each step of moshi-finetune with
+    # shuffle: false; a shuffled row takes windows of the next epochs too.
+    shuffle: false
+
+megatron:
+  global-batch-size: 1
+  train-iters: 40
+  # OneCycleLR starts at lr / 25, reaches lr after pct_start * 40 - 1 = 1 step and falls with a
+  # cosine to lr / 25 / 1e4 at the last step.
+  lr: 3.0e-4
+  lr-warmup-init: 1.2e-5
+  lr-warmup-iters: 1
+  lr-decay-style: cosine
+  lr-decay-iters: 39
+  min-lr: 1.2e-9
+  adam-beta1: 0.9
+  adam-beta2: 0.95
+  adam-eps: 1.0e-8
+  weight-decay: 0.0
+  clip-grad: 1.0
+  log-interval: 1

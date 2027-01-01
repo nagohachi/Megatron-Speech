@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import fields
@@ -38,6 +39,22 @@ SPLIT_WEIGHT_PATTERN = re.compile(
 )
 SPLIT_WEIGHT_NAMES = {"in_proj_weight": "in_projs", "out_proj.weight": "out_projs"}
 STACKED_WEIGHT_NAMES = {value: name for name, value in SPLIT_WEIGHT_NAMES.items()}
+# Keys of the config.json of a Kyutai checkpoint that moshi's loaders take out before the rest
+# goes to LMModel.
+NON_LM_CONFIG_KEYS = frozenset(
+    {
+        "moshi_name",
+        "mimi_name",
+        "mimi_config_name",
+        "tokenizer_name",
+        "lora_name",
+        "model_type",
+        "lm_gen_config",
+        "tts_config",
+        "stt_config",
+        "model_id",
+    }
+)
 
 
 class MoshiConfigReader:
@@ -667,3 +684,16 @@ class KyutaiCheckpoint(SafeTensorsCheckpoint):
         """Index the weights of the safetensors files in ``path``, ``dep_q`` of the config."""
         super().__init__(path)
         self.state = StateDict(KyutaiStateSource(SafeTensorsStateSource(path), num_codebooks))
+
+    @staticmethod
+    def read_lm_config(path: Path) -> ConfigDict | None:
+        """Return the ``LMModel`` settings of the ``config.json`` in ``path``, if it has one.
+
+        moshiko and some other checkpoints have no ``config.json``; moshi's loaders then take the
+        settings of Moshi 7B.
+        """
+        config_path = path / "config.json"
+        if not config_path.is_file():
+            return None
+        config = json.loads(config_path.read_text())
+        return {key: value for key, value in config.items() if key not in NON_LM_CONFIG_KEYS}

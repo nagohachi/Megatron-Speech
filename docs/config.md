@@ -31,7 +31,7 @@ megatron:
 ```
 
 - `save` のディレクトリに、`save-interval` step ごとと学習の終わりに、`iter_0000500` のようなディレクトリを作って保存する。`save-interval` を書かないと、学習の終わりにだけ保存する。
-- `load` のディレクトリに checkpoint があると、最後に保存した step から学習を再開する。まだないときは、最初から学習する（speech LLM では、Megatron-LM の log に `will start from random` と出るが、`model.hf_checkpoint` の重みから始まる）。`save` と同じディレクトリを書いておけば、同じコマンドで再開できる。
+- `load` のディレクトリに checkpoint があると、最後に保存した step から学習を再開する。まだないときは、最初から学習する（Megatron-LM の log に `will start from random` と出るが、speech LLM は `model.hf_checkpoint` の重みから、Moshi は `model.kyutai_checkpoint` があればその重みから始まる）。`save` と同じディレクトリを書いておけば、同じコマンドで再開できる。
 - `no-save-optim: true` では、optimizer の状態を保存しない。Qwen3-ASR-1.7B の全パラメータの学習では、1 回の保存が 27 GB から 3.8 GB になる。[checkpoint の書き出し](export.md)にだけ使う checkpoint で指定し、学習の再開に使う checkpoint では指定しない。
 - 再開するときに `train-iters` や学習率を変えるには、`override-opt-param-scheduler: true` も書く。書かないと、checkpoint の値と違うというエラーになる。
 
@@ -87,7 +87,7 @@ megatron:
 
 ## Moshi（`model.type: moshi`）
 
-Kyutai の [Moshi](https://github.com/kyutai-labs/moshi)（text と 2 人の話者の音声の codebook を、フレームごとに 1 step ずつ読んで予測するモデル）を、乱数の重みから学習する recipe である。データは、[codec の出力への変換](data.md#codec-の出力への変換)で作った、2 channel の対話の Shar である。例は `configs/moshi/small_random.yaml` にある。
+Kyutai の [Moshi](https://github.com/kyutai-labs/moshi)（text と 2 人の話者の音声の codebook を、フレームごとに 1 step ずつ読んで予測するモデル）を学習する recipe である。重みは、Kyutai の checkpoint の値か乱数から始める。データは、[codec の出力への変換](data.md#codec-の出力への変換)で作った、2 channel の対話の Shar である。例は `configs/moshi/small_random.yaml`（乱数の重みから学習する設定）と `configs/moshi/small_from_kyutai.yaml`（Kyutai の checkpoint から、Kyutai の moshi-finetune と同じ optimizer と学習率で学習する設定）にある。
 
 ```yaml
 model:
@@ -109,6 +109,7 @@ megatron:
 ### model
 
 - `lm_config`（必須）は、Kyutai の `LMModel` の引数である。Kyutai の形式の checkpoint の `config.json` と同じ形で書く。temporal transformer（フレームごとに text と音声を読む transformer）の形、depth transformer（1 フレームの中で codebook を順に予測する transformer）の形、codebook の数と遅延をここから決める。`delays` と、`LMModel` の既定値が Moshi と違う `depformer_multi_linear: true`、`depformer_weights_per_step: true`、`depformer_pos_emb: none` は、省略できない。
+- `kyutai_checkpoint` に Kyutai の形式の checkpoint のディレクトリ（moshiko などを `hf download kyutai/moshiko-pytorch-bf16 --local-dir <ディレクトリ>` で保存したもの）を書くと、重みをその値から始める。書かないときは乱数から始める。checkpoint の重みの形は `lm_config` と同じでなければならない。checkpoint に `config.json` があるときは、その `LMModel` の設定（ファイル名などの moshi が読む設定を除く）が `lm_config` と違うと、違う設定の名前を書いたエラーになる。moshiko には `config.json` がない。
 - `first_codebook_weight_multiplier`（既定 100）は、音声の loss での、最初の codebook の重みである。ほかの codebook の重みは 1 である。
 - `text_loss_weight` と `audio_loss_weight`（既定はどちらも 1）は、学習する loss（text の loss と音声の loss の重みつき和）での重みである。
 - 既定値は、Kyutai の [moshi-finetune](https://github.com/kyutai-labs/moshi-finetune) の設定例と同じである。text の loss は、micro-batch ごとの、PAD と EPAD の重みをつけた cross entropy の平均である（Kyutai の moshi-finetune と同じ）。J-Moshi の学習コードの平均の取り方（PAD とほかの token に分けて平均して足す）は選べない。
