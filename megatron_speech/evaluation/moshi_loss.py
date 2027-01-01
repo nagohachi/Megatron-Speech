@@ -183,14 +183,14 @@ class MoshiLossCalculator:
             """Divide, with 0 where there is no target."""
             return numerator / denominator if denominator > 0 else 0.0
 
-        text_without_padding = sums.text_end_of_padding + sums.text_words
+        non_padding_text_sums = sums.text_end_of_padding + sums.text_words
         if self.average_padding_separately:
             text_loss = sum(
-                divide(tokens.weighted_cross_entropy, tokens.num_tokens)
-                for tokens in (text_without_padding, sums.text_padding)
+                divide(token_sums.weighted_cross_entropy, token_sums.num_tokens)
+                for token_sums in (non_padding_text_sums, sums.text_padding)
             )
         else:
-            text = text_without_padding + sums.text_padding
-            text_loss = divide(text.weighted_cross_entropy, text.weight)
-        audio = sums.first_codebook + sums.other_codebooks
-        return MoshiLosses(text_loss, divide(audio.weighted_cross_entropy, audio.weight))
+            text_sums = non_padding_text_sums + sums.text_padding
+            text_loss = divide(text_sums.weighted_cross_entropy, text_sums.weight)
+        audio_sums = sums.first_codebook + sums.other_codebooks
+        return MoshiLosses(text_loss, divide(audio_sums.weighted_cross_entropy, audio_sums.weight))
