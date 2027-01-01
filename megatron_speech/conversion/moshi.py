@@ -69,92 +69,105 @@ class MoshiConfigReader:
             None, a ``dep_q`` outside 1 to ``n_q``, ``delays`` that are not ``n_q + 1`` ints, a
             ``hidden_scale`` that is not a number or a ``max_period`` that is not a whole number.
         """
-        # LMModel's defaults, for the settings that a config may leave out. A depformer_ setting
-        # that a config leaves out takes the value of the temporal transformer's, checked here.
-        default_values = {
-            "causal": True,
-            "layer_scale": None,
-            "kv_repeat": 1,
-            "bias_proj": False,
-            "depformer_causal": True,
-            "depformer_layer_scale": None,
-            "depformer_kv_repeat": 1,
-            "depformer_gating": "silu",
-            "depformer_multi_linear": False,
-            "depformer_weights_per_step": False,
-            "depformer_pos_emb": "sin",
-            "depformer_weights_per_step_schedule": None,
-            "depformer_low_rank_embeddings": None,
-            "depformer_norm": None,
-        }
-        expected_values = {
-            **default_values,
-            "gating": "silu",
-            "norm": "rms_norm_f32",
-            "positional_embedding": "rope",
-            # MoshiDepthDecoder has an input projection and weights of its own for each codebook,
-            # and no position embedding.
-            "depformer_multi_linear": True,
-            "depformer_weights_per_step": True,
-            "depformer_pos_emb": "none",
-        }
-        for key, expected_value in expected_values.items():
-            value = lm_config.get(key, default_values.get(key))
-            if value != expected_value:
-                raise ValueError(f"{key} must be {expected_value!r}, got {value!r}")
-        integer_keys = (
-            "dim",
-            "num_heads",
-            "num_layers",
-            "context",
-            "text_card",
-            "n_q",
-            "dep_q",
-            "card",
-            "depformer_dim",
-            "depformer_num_heads",
-            "depformer_num_layers",
-        )
-        for key in integer_keys:
-            value = lm_config.get(key)
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise ValueError(f"{key} must be an int, got {value!r}")
-        depformer_dim_feedforward = lm_config.get("depformer_dim_feedforward")
-        if depformer_dim_feedforward is not None and (
-            isinstance(depformer_dim_feedforward, bool)
-            or not isinstance(depformer_dim_feedforward, int)
-            or depformer_dim_feedforward < 1
-        ):
-            raise ValueError(
-                "depformer_dim_feedforward must be a positive int or None, got "
-                f"{depformer_dim_feedforward!r}"
+
+        def check_values() -> None:
+            """Raise ValueError for a setting of a layer that Moshi's modules do not have."""
+            # LMModel's defaults, for the settings that a config may leave out. A depformer_ setting
+            # that a config leaves out takes the value of the temporal transformer's, checked here.
+            default_values = {
+                "causal": True,
+                "layer_scale": None,
+                "kv_repeat": 1,
+                "bias_proj": False,
+                "depformer_causal": True,
+                "depformer_layer_scale": None,
+                "depformer_kv_repeat": 1,
+                "depformer_gating": "silu",
+                "depformer_multi_linear": False,
+                "depformer_weights_per_step": False,
+                "depformer_pos_emb": "sin",
+                "depformer_weights_per_step_schedule": None,
+                "depformer_low_rank_embeddings": None,
+                "depformer_norm": None,
+            }
+            expected_values = {
+                **default_values,
+                "gating": "silu",
+                "norm": "rms_norm_f32",
+                "positional_embedding": "rope",
+                # MoshiDepthDecoder has an input projection and weights of its own for each
+                # codebook, and no position embedding.
+                "depformer_multi_linear": True,
+                "depformer_weights_per_step": True,
+                "depformer_pos_emb": "none",
+            }
+            for key, expected_value in expected_values.items():
+                value = lm_config.get(key, default_values.get(key))
+                if value != expected_value:
+                    raise ValueError(f"{key} must be {expected_value!r}, got {value!r}")
+
+        def check_sizes() -> None:
+            """Raise ValueError for a size that is missing or not of its type."""
+            integer_keys = (
+                "dim",
+                "num_heads",
+                "num_layers",
+                "context",
+                "text_card",
+                "n_q",
+                "dep_q",
+                "card",
+                "depformer_dim",
+                "depformer_num_heads",
+                "depformer_num_layers",
             )
-        if not 1 <= lm_config["dep_q"] <= lm_config["n_q"]:
-            raise ValueError(
-                f"dep_q must be from 1 to n_q={lm_config['n_q']}, got {lm_config['dep_q']}"
-            )
-        delays = lm_config.get("delays")
-        if (
-            not isinstance(delays, list)
-            or len(delays) != lm_config["n_q"] + 1
-            or any(isinstance(delay, bool) or not isinstance(delay, int) for delay in delays)
-        ):
-            raise ValueError(
-                f"delays must be n_q + 1 = {lm_config['n_q'] + 1} ints, one for the text and one "
-                f"for each codebook, got {delays!r}"
-            )
-        hidden_scale = lm_config.get("hidden_scale")
-        if isinstance(hidden_scale, bool) or not isinstance(hidden_scale, int | float):
-            raise ValueError(f"hidden_scale must be a number, got {hidden_scale!r}")
-        max_period = lm_config.get("max_period")
-        if (
-            isinstance(max_period, bool)
-            or not isinstance(max_period, int | float)
-            or max_period != int(max_period)
-        ):
-            raise ValueError(
-                f"max_period must be a whole number for --rotary-base, got {max_period!r}"
-            )
+            for key in integer_keys:
+                value = lm_config.get(key)
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ValueError(f"{key} must be an int, got {value!r}")
+            depformer_dim_feedforward = lm_config.get("depformer_dim_feedforward")
+            if depformer_dim_feedforward is not None and (
+                isinstance(depformer_dim_feedforward, bool)
+                or not isinstance(depformer_dim_feedforward, int)
+                or depformer_dim_feedforward < 1
+            ):
+                raise ValueError(
+                    "depformer_dim_feedforward must be a positive int or None, got "
+                    f"{depformer_dim_feedforward!r}"
+                )
+            if not 1 <= lm_config["dep_q"] <= lm_config["n_q"]:
+                raise ValueError(
+                    f"dep_q must be from 1 to n_q={lm_config['n_q']}, got {lm_config['dep_q']}"
+                )
+            hidden_scale = lm_config.get("hidden_scale")
+            if isinstance(hidden_scale, bool) or not isinstance(hidden_scale, int | float):
+                raise ValueError(f"hidden_scale must be a number, got {hidden_scale!r}")
+            max_period = lm_config.get("max_period")
+            if (
+                isinstance(max_period, bool)
+                or not isinstance(max_period, int | float)
+                or max_period != int(max_period)
+            ):
+                raise ValueError(
+                    f"max_period must be a whole number for --rotary-base, got {max_period!r}"
+                )
+
+        def check_delays() -> None:
+            """Raise ValueError for delays that are not one int for each stream."""
+            delays = lm_config.get("delays")
+            if (
+                not isinstance(delays, list)
+                or len(delays) != lm_config["n_q"] + 1
+                or any(isinstance(delay, bool) or not isinstance(delay, int) for delay in delays)
+            ):
+                raise ValueError(
+                    f"delays must be n_q + 1 = {lm_config['n_q'] + 1} ints, one for the text and "
+                    f"one for each codebook, got {delays!r}"
+                )
+
+        check_values()
+        check_sizes()
+        check_delays()
         self.lm_config = lm_config
 
     def build_megatron_args(self) -> ConfigDict:
