@@ -4,6 +4,7 @@
 
 * ``gpt``         upstream Megatron GPT model and datasets (sanity check of the entry point)
 * ``speech_llm``  audio encoder, projector and LLM, started from a Hugging Face checkpoint
+* ``moshi``       Kyutai's Moshi of the settings of a Kyutai checkpoint, from random weights
 """
 
 import sys
@@ -34,13 +35,17 @@ from transformers import AutoConfig, AutoProcessor, Qwen3ASRConfig
 
 from megatron_speech.components.frontends.qwen3_asr import Qwen3ASRLogMelConfig
 from megatron_speech.conversion.bridge import MappingBridge
+from megatron_speech.conversion.moshi import MoshiConfigReader
 from megatron_speech.conversion.peft_adapter import PeftAdapterConverter
 from megatron_speech.conversion.qwen3_asr import Qwen3ASRConfigReader
 from megatron_speech.data.dataset import AudioTextDataset
+from megatron_speech.data.moshi import MoshiDataConfig
 from megatron_speech.data.provider import PackedRowDatasetsProvider, SharDataConfig
 from megatron_speech.data.qwen3_asr import Qwen3ASRExampleBuilder
+from megatron_speech.models.moshi import STREAM_ENCODER_ARGUMENT
 from megatron_speech.models.speech_llm import SpeechLLMConfig, apply_component_lora
 from megatron_speech.training.config import ConfigDict, RunConfigLoader
+from megatron_speech.training.multi_stream_step import MultiStreamForwardStep
 from megatron_speech.training.speech_llm_step import SpeechLLMForwardStep
 
 type LossFunc = Callable[[torch.Tensor], tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]]
@@ -394,8 +399,165 @@ class SpeechLLMRecipe(Recipe):
         return {"build_tokenizer": False}
 
 
+class MoshiRecipe(Recipe):
+    """Recipe that trains Moshi, Kyutai's model of speech and text, from random weights.
+
+    - Shape: the ``LMModel`` settings of a Kyutai checkpoint in ``model.lm_config``.
+    - Data: lhotse Shar shards of two-channel dialogues with the codec output. ``MoshiDataConfig``
+      turns their windows into examples, and ``PackedRowDatasetsProvider`` packs them into rows.
+    """
+
+    # Settings that the run config can write under ``model``, besides ``type`` and ``lm_config``,
+    # with their defaults, those of the example config of Kyutai's moshi-finetune.
+    LOSS_WEIGHT_DEFAULTS: ClassVar[dict[str, float]] = {
+        "first_codebook_weight_multiplier": 100.0,
+        "text_loss_weight": 1.0,
+        "audio_loss_weight": 1.0,
+    }
+    # Megatron arguments that the data loader and the loss are written for.
+    FIXED_MEGATRON_ARGS: ClassVar[ConfigDict] = {
+        "dataloader-type": "external",
+        # A micro-batch is one packed row.
+        "micro-batch-size": 1,
+        # The loss of a step is the mean of the losses of its micro-batches, as Kyutai's.
+        "calculate-per-token-loss": False,
+    }
+
+    def __init__(self, cfg: ConfigDict) -> None:
+        """Read the settings of the model and of the data.
+
+        Raises
+        ------
+        ValueError
+            When ``model`` has an unknown setting, when ``model.lm_config`` is not a mapping or
+            ``MoshiConfigReader`` rejects it, when a loss weight is not a number, when
+            ``MoshiDataConfig`` or ``SharDataConfig`` rejects a setting of ``data``, or when a
+            window of ``data.windows.max_frames`` is longer than ``model.lm_config.context``.
+        """
+        super().__init__(cfg)
+        model_section = cfg["model"]
+        unknown_keys = sorted(
+            set(model_section) - {"type", "lm_config", *self.LOSS_WEIGHT_DEFAULTS}
+        )
+        if unknown_keys:
+            raise ValueError(f"model of type 'moshi' has no settings {unknown_keys}")
+        lm_config = model_section.get("lm_config")
+        if not isinstance(lm_config, dict):
+            raise ValueError(
+                "model.lm_config must be a mapping of the LMModel settings of a Kyutai "
+                f"checkpoint, got {lm_config!r}"
+            )
+        self.config_reader = MoshiConfigReader(lm_config)
+        self.loss_weights = {
+            key: model_section.get(key, default)
+            for key, default in self.LOSS_WEIGHT_DEFAULTS.items()
+        }
+        for key, value in self.loss_weights.items():
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise ValueError(f"model.{key} must be a number, got {value!r}")
+        moshi_data_keys = {data_field.name for data_field in fields(MoshiDataConfig)}
+        self.moshi_data_config = MoshiDataConfig.build(
+            {key: value for key, value in cfg["data"].items() if key in moshi_data_keys}
+        )
+        self.data_config = SharDataConfig.build(
+            {key: value for key, value in cfg["data"].items() if key not in moshi_data_keys}
+        )
+        self.stream_config = self.config_reader.build_stream_config()
+        num_window_positions = self.moshi_data_config.build_dataset(
+            self.stream_config, pad_to_multiple=1
+        ).windowing.count_window_frames(range(self.moshi_data_config.windows.max_frames))
+        if num_window_positions > lm_config["context"]:
+            raise ValueError(
+                f"a window of data.windows.max_frames={self.moshi_data_config.windows.max_frames} "
+                f"has {num_window_positions} positions, more than the "
+                f"model.lm_config.context={lm_config['context']} steps that Moshi attends to"
+            )
+
+    def build_megatron_arg_dict(self) -> ConfigDict:
+        """Build the arguments of the temporal transformer, with those of the run config on top."""
+        lm_args = self.config_reader.build_megatron_args()
+        # Megatron's flags can be written with - or _.
+        run_args = {key.replace("_", "-"): value for key, value in self.cfg["megatron"].items()}
+        for key, value in self.FIXED_MEGATRON_ARGS.items():
+            if run_args.get(key, value) != value:
+                raise ValueError(
+                    f"megatron.{key} must be {value!r} for Moshi, got {run_args[key]!r}"
+                )
+        if not self.data_config.valid_shar_dirs:
+            # Megatron evaluates at the end of a run unless this is 0.
+            run_args["eval-iters"] = 0
+        seq_length = run_args.get(
+            "seq-length", self.data_config.token_bucketing_config.max_tokens_per_batch
+        )
+        return {
+            **lm_args,
+            "seq-length": seq_length,
+            # A packed row holds several windows, each of at most context steps, whose
+            # positions start again from 0; Megatron checks the row against this limit.
+            "max-position-embeddings": max(lm_args["max-position-embeddings"], seq_length),
+            # Kyutai's LMModel has no dropout.
+            "hidden-dropout": 0.0,
+            "attention-dropout": 0.0,
+            # Megatron does not build the tokenizer, so checkpoints cannot hold its files.
+            "no-save-tokenizer-assets": True,
+            **self.FIXED_MEGATRON_ARGS,
+            **run_args,
+        }
+
+    def build_model_config(self, args: Namespace) -> ModelConfig:
+        """Build the config of Moshi, whose tables are padded to ``make-vocab-size-divisible-by``.
+
+        The text vocabulary is padded further, to that multiple times the tensor parallel size.
+        """
+        return self.config_reader.build_moshi_config(
+            gpt_config_from_args(args, vocab_size_from_tokenizer=False),
+            make_vocab_size_divisible_by=args.make_vocab_size_divisible_by,
+            **self.loss_weights,
+        )
+
+    def get_datasets_provider(self) -> PackedRowDatasetsProvider:
+        """Return the provider of the packed rows of the windows of the Shar shards."""
+        run_config = get_run_config()
+        transformer_config = run_config.model.transformer
+        validation_config = run_config.validation
+        num_rows_per_evaluation_step = (
+            validation_config.eval_global_batch_size // run_config.get_batch_parallel_size()
+        )
+        return PackedRowDatasetsProvider(
+            self.data_config,
+            self.moshi_data_config.build_dataset(
+                self.stream_config,
+                # With sequence parallelism, each packed row is split over the tensor parallel
+                # ranks.
+                pad_to_multiple=(
+                    transformer_config.tensor_model_parallel_size
+                    if transformer_config.sequence_parallel
+                    else 1
+                ),
+            ),
+            num_microbatches_per_evaluation=(
+                validation_config.eval_iters * num_rows_per_evaluation_step
+            ),
+        )
+
+    def get_forward_step(self) -> ForwardStep:
+        """Return the forward step that passes the codes of each codebook stream to its table."""
+        return MultiStreamForwardStep(
+            get_run_config().model.transformer,
+            dict.fromkeys(self.stream_config.audio_stream_names, STREAM_ENCODER_ARGUMENT),
+        )
+
+    def build_pretrain_kwargs(self) -> PretrainKwargs:
+        """Turn off Megatron's tokenizer; the text is tokenized with ``data.text_tokenizer``."""
+        return {"build_tokenizer": False}
+
+
 # Recipes by the names that ``model.type`` gives them.
-RECIPES: dict[str, type[Recipe]] = {"gpt": GPTRecipe, "speech_llm": SpeechLLMRecipe}
+RECIPES: dict[str, type[Recipe]] = {
+    "gpt": GPTRecipe,
+    "speech_llm": SpeechLLMRecipe,
+    "moshi": MoshiRecipe,
+}
 
 
 def get_recipe(model_type: str) -> type[Recipe]:
