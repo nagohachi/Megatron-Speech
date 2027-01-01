@@ -91,6 +91,11 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parse_args()
     logging.basicConfig(level=logging.INFO)
+    # With TF32, 11% of Mimi's acoustic codes differed from those of moshi-finetune, and 1.3%
+    # without. The first flag also wins over TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=1, which NVIDIA's
+    # PyTorch containers set.
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
 
     codec_section = RunConfigLoader.load(args.config, args.overrides)["data"].get("codec")
     if not isinstance(codec_section, dict):
